@@ -1,0 +1,25 @@
+{
+  "case_id": "sample_case01",
+  "created_at_utc": "2026-12-07T07:12:24.160452+00:00",
+  "image_path": "cases/sample_case01/evidence/sample_disk.dd",
+  "image_size": 3840,
+  "initial_hashes": {
+    "md5": "cdde6e18df6ecf3f052c0154f9f5e572",
+    "sha1": "e2a11e2e7f5ffb596bd12f584fdb48b05a53f156",
+    "sha256": "42fdeae9a59d85a94ed1905e556b522490df0612cd30b3ea8023f6706aa8f6e5"
+  },
+  "expected_hash_check": null,
+  "partitions": [
+    {
+      "index": 2,
+      "desc": "DOS FAT32 (0x0c)",
+      "start_sector": 2048,
+      "length_sectors": 129024,
+      "offset_bytes": 1048576,
+      "length_bytes": 66060288,
+      "sector_size": 512,
+      "fstype": "FAT32",
+      "block_size": 512
+    }
+  ]
+}

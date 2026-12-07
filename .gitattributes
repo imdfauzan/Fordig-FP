@@ -1,0 +1,6 @@
+# Enforce LF line endings for shell scripts and Python files across Windows/Linux
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+Final-Project.md
+Job Orang A.md

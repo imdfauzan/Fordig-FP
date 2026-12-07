@@ -1,0 +1,5 @@
+path,size,md5,sha1,sha256,source_method,source_inode,ts_utc
+C:\Users\imamf\AppData\Local\Temp\tmp12w3587g\sample_disk.dd,3840,cdde6e18df6ecf3f052c0154f9f5e572,e2a11e2e7f5ffb596bd12f584fdb48b05a53f156,42fdeae9a59d85a94ed1905e556b522490df0612cd30b3ea8023f6706aa8f6e5,intake,,2026-12-07T07:12:24.130670+00:00
+C:\Users\imamf\AppData\Local\Temp\tmp12w3587g\timeline.csv,44,ea02f6692733ad46724e7bf1ae755192,6ae0c4bdb2fcb06454aec2a08125a0ff9b38f9af,031fc94cd75ca0fca9d2b99a50f20e4d95a0f27a5fefc6a40450bf4b7c97cf67,fls_mactime,,2026-12-07T07:12:24.144694+00:00
+C:\Users\imamf\AppData\Local\Temp\tmp12w3587g\deleted_secret.txt,39,979aadf46baa3bf63899ecf03b425460,87005fe08f80e63c7238b958468f6fb0e845193e,abd27187d4c975660c3bddcfd76de5abd80775848a16e0ff028813cd3fdd3cd8,icat,42-128-1,2026-12-07T07:12:24.160452+00:00
+C:\Users\imamf\AppData\Local\Temp\tmp12w3587g\sample_disk.dd,3840,cdde6e18df6ecf3f052c0154f9f5e572,e2a11e2e7f5ffb596bd12f584fdb48b05a53f156,42fdeae9a59d85a94ed1905e556b522490df0612cd30b3ea8023f6706aa8f6e5,integrity_final,,2026-12-07T07:12:24.160452+00:00

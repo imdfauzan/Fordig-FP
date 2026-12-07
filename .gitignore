@@ -1,0 +1,29 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Disk images & forensic case artifacts (large / sensitive)
+*.img
+*.dd
+*.raw
+*.E01
+*.e01
+cases/*/evidence/
+cases/*/work/
+cases/*/out/
+cases/*/custody/
+test_data/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+Final-Project.md
+Job Orang A.md
