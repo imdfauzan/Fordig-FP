@@ -1,6 +1,6 @@
 {
   "case_id": "sample_case01",
-  "created_at_utc": "2026-12-07T07:12:24.160452+00:00",
+  "created_at_utc": "2026-12-07T07:47:51.693997+00:00",
   "image_path": "cases/sample_case01/evidence/sample_disk.dd",
   "image_size": 3840,
   "initial_hashes": {

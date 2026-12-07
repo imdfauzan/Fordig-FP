@@ -2,16 +2,16 @@
 ## Topik
 > **8. Disk Image Triage and Recovery**
 
-Tool forensik digital untuk melakukan akuisisi/triage *read-only*, penjagaan integritas (*chain of custody*), ekstraksi timeline & artefak, pemulihan file terhapus & *file carving*, serta pelaporan dengan filter NSRL.
+**Tujuan Utama:** Menemukan dan memulihkan barang bukti dari sebuah *disk image*, termasuk file-file yang telah dihapus oleh pengguna.
 
 ## Anggota Kelompok 4
 
-|Nama | NRP |
-|-|-|
-|Imam Mahmud Dalil Fauzan | 5027241100 |
-|M. Hikari Reiziq Rakhmadinta | 5027241079 |
-|Ivan Syarifuddin | 5027241045 |
-|Rafika Az Zahra Kusumastuti | 5027231050 |
+|Nama | NRP | Job |
+|-|-|-|
+|Imam Mahmud Dalil Fauzan | 5027241100 | Collect + Protect |
+|M. Hikari Reiziq Rakhmadinta | 5027241079 | Extract |
+|Ivan Syarifuddin | 5027241045 | Detect |
+|Rafika Az Zahra Kusumastuti | 5027231050 | Reporting |
 
 
 ## Struktur Direktori
@@ -35,17 +35,21 @@ Fordig-FP/
 │   └── test_collect.py
 ├── cases/
 │   └── <case_id>/
-│       ├── evidence/               # Disk image asli (chmod 444, read-only)
+│       ├── evidence/               # Disk image asli 
 │       ├── custody/
 │       │   └── custody.jsonl       # Log append-only berantai hash SHA-256
 │       ├── work/                   # File sementara (bodyfile, carve temp, dll.)
 │       └── out/                    # timeline.csv, recovered/, hashes.csv, manifest.json, report.pdf
+└── walkthrough                     # Walkthrough 
+    ├── Job Orang A.md              # Detail item yang dikerjakan Orang A
+    ├── Walktrough Orang A.md       # Walkthrough pengerjaan dan Log terminal 
 ├── run_all.py                      # Pipeline runner utama
 ├── setup.sh                        # Setup environment di PC Server (WSL Ubuntu)
-└── requirements.txt
+└── requirements.txt                # Dependensi Python
+└── Final-Project-Brief.md          # Brief Project
 ```
 
-## Aturan Antar Modul (Untuk Tim A, B, C, D)
+## Aturan Antar Modul (Untuk A, B, C, D)
 
 ### Aturan Umum
 1. **Read-Only Evidence**: Tidak ada modul yang boleh membuka atau me-*mount* image bukti dalam mode *read-write*. Gunakan `EvidenceContext` dari `disktriage/collect.py` atau perintah CLI *read-only* (`fls`, `icat`, `mmls`, `fsstat`, `photorec`) terhadap path di `ctx.image_path`.
@@ -56,8 +60,9 @@ Fordig-FP/
    ```
 4. **Offset Sektor vs Byte**:
    - `pytsk3.FS_Info(img, offset=...)` menggunakan **byte** (`part["offset_bytes"]`).
-   - Sleuth Kit CLI (`fls -o <sektor>`, `fsstat -o <sektor>`, `icat -o <sektor>`) menggunakan **sektor** (`part["start_sector"]`).
+   - Sleuth Kit CLI (`fls -o <sektor>`, `fsstat -o <sektor>`, `icat -o <sektor>`, `mmls -o <sektor>`) menggunakan **sektor** (`part["start_sector"]`).
    - Keduanya sudah disimpan di setiap entri partisi pada `ctx.partitions` dan `manifest.json`.
+5. Buat 2 file yang menjelaskan pengerjaan seperti di folder `walkthrough`
 
 ### Antarmuka Tiap Modul
 
