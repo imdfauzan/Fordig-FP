@@ -45,15 +45,16 @@ Fordig-FP/
     ├── Walktrough Orang A.md       # Walkthrough pengerjaan dan Log terminal 
 ├── run_all.py                      # Pipeline runner utama
 ├── setup.sh                        # Setup environment di PC Server (WSL Ubuntu)
-└── requirements.txt                # Dependensi Python
+├── requirements.txt                # Dependensi Python
 └── Final-Project-Brief.md          # Brief Project
+└── README.md
 ```
 
 ## Aturan Antar Modul (Untuk A, B, C, D)
 
 ### Aturan Umum
-1. **Read-Only Evidence**: Tidak ada modul yang boleh membuka atau me-*mount* image bukti dalam mode *read-write*. Gunakan `EvidenceContext` dari `disktriage/collect.py` atau perintah CLI *read-only* (`fls`, `icat`, `mmls`, `fsstat`, `photorec`) terhadap path di `ctx.image_path`.
-2. **Standar Waktu UTC**: Semua timestamp di `custody.jsonl`, `manifest.json`, `timeline.csv`, `hashes.csv`, dan `report.pdf` wajib dalam zona waktu **UTC** (ISO-8601).
+1. **Read-Only Evidence**: Tidak ada modul yang boleh membuka atau me-*mount* image bukti dalam mode *read-write*. 
+2. **Standar Waktu UTC**: Semua timestamp wajib dalam zona waktu **UTC** (ISO-8601).
 3. **Wajib Hashing & Custody Logging**: Setiap file output yang dihasilkan modul mana pun (mis. `timeline.csv`, file hasil recovery/carving, laporan) **wajib** didaftarkan melalui:
    ```python
    custody.hash_and_log(file_path, action="...", source_method="...", source_inode="...")
@@ -62,7 +63,7 @@ Fordig-FP/
    - `pytsk3.FS_Info(img, offset=...)` menggunakan **byte** (`part["offset_bytes"]`).
    - Sleuth Kit CLI (`fls -o <sektor>`, `fsstat -o <sektor>`, `icat -o <sektor>`, `mmls -o <sektor>`) menggunakan **sektor** (`part["start_sector"]`).
    - Keduanya sudah disimpan di setiap entri partisi pada `ctx.partitions` dan `manifest.json`.
-5. Buat 2 file yang menjelaskan pengerjaan seperti di folder `walkthrough`
+5. Buat 2 file yang menjelaskan pengerjaan kalian, seperti di folder `walkthrough`
 
 ### Antarmuka Tiap Modul
 
@@ -105,3 +106,25 @@ Fordig-FP/
 #### Modul 5: Report (`disktriage/report.py`)
 - Signature: `run_report(manifest_path, custody_path, hashes_csv_path, timeline_csv_path, out_dir, integrity_ok, chain_ok) -> dict`
 - Membaca `hashes.csv` (kolom `md5`/`sha1`/`sha256` sudah siap pakai), mencocokkan dengan database NSRL (*known good filtering*), membaca `timeline.csv`, `manifest.json`, status `integrity_ok` & `chain_ok`, dan menghasilkan `out_dir/report.pdf`.
+
+## Cara Melanjutkan Pengerjaan
+
+```bash
+cd Fordig-FP
+
+# Install dependencies & .venv (cukup 1x)
+chmod +x setup.sh scripts/create_test_images.sh
+./setup.sh
+source .venv/bin/activate
+
+# Generate test image 
+sudo bash scripts/create_test_images.sh
+
+# 5. Pastikan baseline dari Orang A lulus semua
+pytest -v
+```
+**Catatan**:
+Jika B, C, D pakai PC Server Lab yang sama, maka tidak perlu mengulang `./setup.sh` dan `create_test_images.sh`. Cukup aktifkan `.venv`:
+```bash
+source .venv/bin/activate
+```
