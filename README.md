@@ -9,8 +9,8 @@
 |Nama | NRP | Job |
 |-|-|-|
 |Imam Mahmud Dalil Fauzan | 5027241100 | Collect + Protect |
-|M. Hikari Reiziq Rakhmadinta | 5027241079 | Extract |
-|Ivan Syarifuddin | 5027241045 | Detect |
+|M. Hikari Reiziq Rakhmadinta | 5027241079 | Detect |
+|Ivan Syarifuddin | 5027241045 | Extract |
 |Rafika Az Zahra Kusumastuti | 5027231050 | Reporting |
 
 
@@ -22,7 +22,7 @@ Fordig-FP/
 │   ├── __init__.py
 │   ├── protect.py      # [A] Hashing (MD5/SHA-1/SHA-256), CustodyLog (hash-chained), export hashes.csv
 │   ├── collect.py      # [A] Evidence intake (read-only), EvidenceContext (pytsk3), manifest.json, integrity check
-│   ├── extract.py      # [B] Timeline (fls/mactime), riwayat browser, recent files
+│   ├── extract.py      # [B] Bodyfile (fls) + mactime, super-timeline, riwayat browser, recent files (.lnk/.xbel)
 │   ├── detect.py       # [C] Recovery deleted files (fls -d / icat) & carving (PhotoRec)
 │   └── report.py       # [D] Filter NSRL & pembuatan report.pdf
 ├── scripts/
@@ -32,17 +32,21 @@ Fordig-FP/
 │   └── handoff_sample/             # Contoh output A untuk acuan B, C, D
 ├── tests/
 │   ├── test_protect.py
-│   └── test_collect.py
+│   ├── test_collect.py
+│   └── test_extract.py         # Image FAT32 sintetik via mtools (tanpa root)
 ├── cases/
 │   └── <case_id>/
 │       ├── evidence/               # Disk image asli 
 │       ├── custody/
 │       │   └── custody.jsonl       # Log append-only berantai hash SHA-256
 │       ├── work/                   # File sementara (bodyfile, carve temp, dll.)
-│       └── out/                    # timeline.csv, recovered/, hashes.csv, manifest.json, report.pdf
+│       └── out/                    # timeline.csv, timeline_mactime.csv, browser_history.csv, recent_files.csv,
+│                                   # artifacts/, recovered/, hashes.csv, manifest.json, report.pdf
 └── walkthrough                     # Walkthrough 
     ├── Job Orang A.md              # Detail item yang dikerjakan Orang A
     ├── Walktrough Orang A.md       # Walkthrough pengerjaan dan Log terminal 
+    ├── Job Orang B.md              # Detail item yang dikerjakan Orang B (Extract)
+    ├── Walktrough Orang B.md       # Walkthrough & log terminal Orang B
 ├── run_all.py                      # Pipeline runner utama
 ├── setup.sh                        # Setup environment di PC Server (WSL Ubuntu)
 ├── requirements.txt                # Dependensi Python
@@ -87,8 +91,23 @@ Fordig-FP/
 - `export_hashes_csv(custody_path, csv_path)`: mengekspor kolom `path, size, md5, sha1, sha256, source_method, source_inode, ts_utc`.
 
 #### Modul 3: Extract (`disktriage/extract.py`)
+
 - Signature: `run_extract(ctx, custody, out_dir, work_dir, manifest=None) -> dict`
-- Output yang diharapkan: `out_dir/timeline.csv` (UTC), artefak riwayat browser & recent files (opsional CSV/JSON di `out_dir`), semuanya dicatat dengan `custody.hash_and_log(...)`.
+- Return: `{"status": "ok" | "empty", "timeline_csv", "browser_history_csv", "recent_files_csv", "artifacts", "counts"}`
+- Alur:
+  1. `fls -r -m <prefix> -z UTC -o <start_sector>` per partisi → `work/bodyfile.txt` (fallback walker `pytsk3` jika `fls` tidak ada).
+  2. `mactime -b bodyfile -d -y -z UTC` → `out/timeline_mactime.csv` (output mentah TSK).
+  3. Telusuri FS via pytsk3 (termasuk entri terhapus), salin artefak ke `out/artifacts/`: `History` (Chrome/Edge/Brave), `places.sqlite` (Firefox), `History.db` (Safari), `*.lnk` di folder `Recent`, `recently-used.xbel`, beserta file `-wal`/`-journal`.
+  4. Parse riwayat browser (visit + download) pada salinan kerja → `out/browser_history.csv`.
+  5. Parse `.lnk` / `.xbel` + 50 file terbaru dari metadata FS → `out/recent_files.csv`.
+  6. Gabungkan semua event → `out/timeline.csv` (super-timeline, urut waktu, UTC).
+- Kolom `timeline.csv` (dipakai Report): `timestamp_utc, macb, source, partition, inode, path, deleted, size, mode, description`.
+  * `source`: `filesystem`, `browser:<nama>`, `windows_lnk`, `xbel_added` / `xbel_modified` / `xbel_visited`.
+  * `partition`: `p<index>` sesuai `manifest.json`.
+  * `deleted=True` untuk entri yang ditandai `(deleted)` oleh fls.
+- Setiap output, salinan artefak, dan bodyfile dicatat lewat `custody.hash_and_log(...)` (`action="extract_artifact"` / `"extract_intermediate"`); setiap perintah CLI dicatat sebagai `extract_cmd`.
+- Catatan: waktu FAT tidak punya zona waktu sehingga diasumsikan UTC. Pada FAT, huruf pertama nama file terhapus diganti `_` (perilaku normal FAT).
+- Menjalankan modul ini saja: `python -m disktriage.extract <image> --case-id <id>`
 
 #### Modul 4: Detect (`disktriage/detect.py`)
 - Signature: `run_detect(ctx, custody, out_dir, work_dir, manifest=None) -> dict`
@@ -120,7 +139,7 @@ source .venv/bin/activate
 # Generate test image 
 sudo bash scripts/create_test_images.sh
 
-# 5. Pastikan baseline dari Orang A lulus semua
+# Pastikan semua test lulus (test_extract.py butuh mtools: sudo apt install -y mtools)
 pytest -v
 ```
 **Catatan**:
