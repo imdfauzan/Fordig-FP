@@ -12,7 +12,7 @@
 | Imam Mahmud Dalil Fauzan | 5027241100 | Collect + Protect (`collect.py`, `protect.py`, `run_all.py`) | Selesai |
 | Ivan Syarifuddin | 5027241045 | Extract (`extract.py`) | Selesai |
 | M. Hikari Reiziq Rakhmadinta | 5027241079 | Detect (`detect.py`) | Selesai (teruji rootless; siap re-test CLI asli pasca-`setup`) |
-| Rafika Az Zahra Kusumastuti | 5027231050 | Reporting (`report.py`) | Tahap pengerjaan (lihat Panduan Handoff Modul 5 di bawah) |
+| Rafika Az Zahra Kusumastuti | 5027231050 | Reporting (`report.py`) | Selesai (NSRL filter + `report.pdf`, 5/5 test lulus) |
 
 ---
 
@@ -43,6 +43,7 @@ Fordig-FP/
 │   ├── test_collect.py
 │   ├── test_extract.py             # Image FAT32 sintetik via mtools (tanpa root)
 │   └── test_detect.py              # Unit & integration test Detect (rootless FAT32, raw carving, mock CLI, run_all)
+│   └── test_report.py              # Unit & integration test Report (PDF, NSRL, dedup, custody)
 ├── cases/
 │   └── <case_id>/
 │       ├── evidence/               # Disk image bukti read-only (0444)
@@ -59,6 +60,8 @@ Fordig-FP/
 │   ├── Walkthrough Orang B.md      # Walkthrough & log terminal Orang B
 │   ├── Job Orang C.md              # Detail pengerjaan Orang C (Detect)
 │   ├── Walkthrough Orang C.md      # Walkthrough, log terminal & screenshot Orang C
+│   ├── Job Orang D.md              # Detail pengerjaan Orang D (Report)
+│   ├── Walkthrough Orang D.md      # Walkthrough & log terminal Orang D
 │   ├── Panduan Menjalankan Repo.md # Panduan praktis menjalankan seluruh repo (Ubuntu/WSL & Fedora)
 │   └── screenshots/
 │       └── detect_verification_terminal.png
@@ -155,6 +158,12 @@ Fordig-FP/
 
 ### Modul 5: Report (`disktriage/report.py`) — Panduan Handoff untuk Orang D (Rafika)
 
+> **Status: Selesai.** Detail implementasi di [walktrough/Job Orang D.md](walktrough/Job%20Orang%20D.md).
+> - Signature: `run_report(..., integrity_ok, chain_ok, nsrl_path=None) -> {"status": "ok", "report_pdf", "sha256", "counts", ...}`
+> - NSRL: `--nsrl <file>` atau env `DISKTRIAGE_NSRL` (RDS v3 `.db`, CSV, atau `.txt` 1 hash/baris). Tanpa NSRL tidak ada file yang dibuang.
+> - `report.pdf` dicatat ke custody dengan `action="report_generated"`, `source_method="report"`.
+> - Menjalankan modul ini saja: `python -m disktriage.report --case-dir cases/<case_id> [--nsrl <file>]`
+
 Modul 1–4 sudah menyiapkan seluruh file output terstruktur di `cases/<case_id>/out/` sehingga Orang D tinggal membaca, menyaring NSRL, dan menyusun `out/report.pdf`.
 
 #### Kontrak Fungsi (dipanggil otomatis oleh `run_all.py` tahap `[6/6]`)
@@ -167,9 +176,11 @@ def run_report(
     out_dir: Path,
     integrity_ok: bool,
     chain_ok: bool,
+    nsrl_path: Path | None = None,
 ) -> dict[str, Any]:
-    # Return yang diharapkan:
-    # {"status": "ok", "report_pdf": Path, "integrity_ok": integrity_ok, "chain_ok": chain_ok}
+    # Return:
+    # {"status": "ok", "report_pdf": Path, "integrity_ok": integrity_ok, "chain_ok": chain_ok,
+    #  "sha256": str, "counts": {"total_recovered", "unique_sha256", "known_good", "evidence", "nsrl_hashes_loaded"}}
 ```
 
 #### Peta File Input yang Sudah Tersedia untuk `report.py`
@@ -215,19 +226,27 @@ chmod +x setup.sh scripts/create_test_images.sh
 bash scripts/setup_fedora.sh
 
 source .venv/bin/activate
+pip install -r requirements.txt   # memastikan reportlab (modul Report) ikut terpasang
 
 # 2. Buat 4 disk image latihan + answer_key.csv
 sudo bash scripts/create_test_images.sh
 
-# 3. Jalankan seluruh unit & integration test (20 test saat test_data/ sudah dibuat)
+# 3. Jalankan seluruh unit & integration test (25 test saat test_data/ sudah dibuat)
 pytest -v
 
-# 4. Jalankan pipeline lengkap pada 1 disk image
+# 4. Jalankan pipeline lengkap pada 1 disk image (tahap [6/6] menghasilkan out/report.pdf)
 python run_all.py --case-id case01 --image test_data/test_mbr_fat32.img
 
 # 5. Jalankan benchmark akurasi Detect
 python scripts/benchmark_detect.py --suite teammate
 python scripts/benchmark_detect.py --suite unseen-hard
+
+# 6. (Opsional) Buat ulang report.pdf dengan filter NSRL tanpa mengulang pipeline
+python -m disktriage.report --case-dir cases/case01 --nsrl /path/ke/NSRL.db
+#    atau sekaligus saat pipeline:
+DISKTRIAGE_NSRL=/path/ke/NSRL.db python run_all.py --case-id case02 --image <image>
 ```
 
-**Catatan:** Jika anggota tim memakai PC Server Lab Ubuntu yang sama, tidak perlu mengulang `./setup.sh` dan `create_test_images.sh` — cukup aktifkan `.venv` dengan `source .venv/bin/activate`.
+**Catatan:**
+- Jika anggota tim memakai PC Server Lab Ubuntu yang sama, tidak perlu mengulang `./setup.sh` dan `create_test_images.sh` — cukup aktifkan `.venv` dengan `source .venv/bin/activate`, lalu jalankan `pip install -r requirements.txt` sekali agar `reportlab` terpasang.
+- Hasil laporan tersimpan di `cases/<case_id>/out/report.pdf`. Di WSL, buka foldernya dengan `explorer.exe "cases\\case01\\out"`.
