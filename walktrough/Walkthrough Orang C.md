@@ -139,7 +139,17 @@ Poin verifikasi kunci:
 
 ---
 
-## 5. Pengujian Lanjutan Setelah Instalasi Sleuth Kit & PhotoRec (Dengan `sudo`)
+## 5. Screenshot Output Terminal Verifikasi
+
+Screenshot berikut diambil langsung dari eksekusi *live* `pytest -v`, `scripts/benchmark_detect.py --suite unseen-hard`, dan `run_all.py` di Fedora Linux 45 (Python 3.15.2, `.venv` dengan `pytsk3 20261210` & `pytest 9.2.0`):
+
+![Detect Verification Terminal Log](./screenshots/detect_verification_terminal.png)
+
+> **Catatan Kejujuran Verifikasi:** Screenshot di atas menunjukkan hasil eksekusi nyata pada mode fallback rootless (`pytsk3_fallback` & `python_carver_fallback`) plus unit test mock jalur CLI `fls`/`icat`/`photorec`. Empat test `test_real_images_with_pytsk3` tampil `SKIPPED` karena `sudo bash scripts/create_test_images.sh` belum dijalankan di mesin ini.
+
+---
+
+## 6. Pengujian Lanjutan Setelah Instalasi Sleuth Kit & PhotoRec (Dengan `sudo`)
 
 Setelah `bash scripts/setup_fedora.sh` (instalasi `fls`, `icat`, `photorec`) dan `sudo bash scripts/create_test_images.sh` dijalankan di terminal lokal/server, jalankan 3 perintah berikut untuk memverifikasi mesin CLI asli (`fls_icat` + `photorec`) terhadap 4 image rekan dan dataset publik DFTT #11:
 
