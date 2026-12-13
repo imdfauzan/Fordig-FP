@@ -42,7 +42,7 @@ Fordig-FP/
 │   ├── test_protect.py
 │   ├── test_collect.py
 │   ├── test_extract.py             # Image FAT32 sintetik via mtools (tanpa root)
-│   └── test_detect.py              # Unit & integration test Detect (rootless FAT32, raw carving, mock CLI, run_all)
+│   ├── test_detect.py              # Unit & integration test Detect (rootless FAT32, raw carving, mock CLI, run_all)
 │   └── test_report.py              # Unit & integration test Report (PDF, NSRL, dedup, custody)
 ├── cases/
 │   └── <case_id>/
@@ -208,6 +208,30 @@ def run_report(
    - **Ringkasan Timeline (UTC) & Artefak (Extract):** Cuplikan event penting dari `timeline.csv` (terutama entri `deleted=True`), ringkasan `browser_history.csv`, dan `recent_files.csv`.
    - **Lampiran Audit Custody:** Ringkasan jumlah entri di `custody.jsonl` dan hash baris terakhir sebagai bukti rantai tidak terputus.
    - Jangan lupa daftarkan `report.pdf` (bila diperlukan di luar `run_all.py`) dan pastikan file `report.pdf` tersimpan di `out_dir / "report.pdf"`.
+
+---
+
+## Catatan Update
+
+### Setelah `git pull` commit Report (`918ce47`) — wajib 1x
+Modul Report menambah dependensi baru **`reportlab`**. Tanpa ini, `run_all.py` langsung error saat `import disktriage.report`.
+```bash
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+Sejak commit ini, `run_all.py` tahap `[6/6]` otomatis membuat `cases/<case_id>/out/report.pdf`.
+
+### Test yang Masih Gagal di WSL Ubuntu (perlu dicek pemilik modul)
+Hasil `pytest -v` di WSL Ubuntu dengan `fls`/`icat`/`photorec` asli dan `test_data/` dari `create_test_images.sh`: **22 passed, 3 failed**.
+
+| Test | Pemilik | Penyebab | Saran Perbaikan |
+| :--- | :---: | :--- | :--- |
+| `test_collect.py::test_real_images_with_pytsk3[test_mbr_fat32.img]` | A (Imam) | Di WSL, `losetup -P` tidak membuat device `${LOOP_DEV}p1`, sehingga partisi tidak ter-format (`mmls` menampilkan partisi FAT32, tetapi `fsstat -o 2048` → *Cannot determine file system type*). Kode Collect sendiri tidak salah. | Di `scripts/create_test_images.sh` baris 139–142, pakai loop device ber-offset: `losetup -f --show -o $((2048*512)) --sizelimit $((129024*512)) "$img_path"`, lalu `mkfs.vfat` dan `mount` langsung ke `$LOOP_DEV`. |
+| `test_detect.py::test_run_detect_corrupted_filesystem_carving` | C (Hikari) | Lulus hanya dengan `python_carver` (fallback). Dengan `photorec` asli terpasang, JPEG hasil carving memiliki SHA-256 berbeda dari JPEG sumber. | Uji ulang dengan `photorec` asli (`sudo dnf install testdisk`), lalu sesuaikan assertion atau penanganan JPEG. |
+| `test_detect.py::test_cli_branches_fls_icat_and_photorec` | C (Hikari) | Path repo mengandung spasi (mis. `Tahun 4/Semester 7`), sehingga shebang `#!<sys.executable>` pada stub `fls`/`icat` tidak bisa dieksekusi. | Pakai shebang `#!/usr/bin/env python3`, atau simpan repo di path tanpa spasi. |
+
+### Catatan Git di WSL
+Jika repo di-clone dari Windows lalu dibuka di WSL, beberapa file (`.gitignore`, `pytest.ini`, `examples/handoff_sample/*`) bisa tampil `modified` padahal isinya sama — hanya beda akhir baris CRLF/LF (cek: `git diff --ignore-cr-at-eol --stat` → kosong). **Jangan `git add .`**; add file milik sendiri satu per satu.
 
 ---
 
