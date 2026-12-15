@@ -293,33 +293,37 @@ def test_cli_branches_fls_icat_and_photorec(tmp_path: Path, monkeypatch: pytest.
     fake_bin.mkdir()
 
     # Buat stub CLI lokal untuk fls, icat, dan photorec guna memverifikasi argumen & perilaku parsing
-    py = sys.executable
-    fls_script = fake_bin / "fls"
-    fls_script.write_text(
-        f"#!{py}\n"
+    # Gunakan wrapper #!/bin/sh + shlex.quote agar tetap jalan meski path sys.executable mengandung spasi
+    import shlex
+
+    def _make_py_cli_stub(name: str, body: str) -> None:
+        py_file = fake_bin / f"_{name}.py"
+        py_file.write_text(body, encoding="utf-8")
+        wrapper = fake_bin / name
+        wrapper.write_text(
+            f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(py_file))} \"$@\"\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        wrapper.chmod(0o755)
+
+    _make_py_cli_stub(
+        "fls",
         "import sys\n"
         "assert '-r' in sys.argv and '-d' in sys.argv and '-p' in sys.argv and '-o' in sys.argv\n"
         "print('r/r * 42:\\tnotes/deleted_secret.txt')\n"
         "print('r/r * 99(realloc):\\treused_active.txt')\n"
         "print('r/r * 43:\\tempty_ext4_deleted.bin')\n",
-        encoding="utf-8",
     )
-    fls_script.chmod(0o755)
-
-    icat_script = fake_bin / "icat"
-    icat_script.write_text(
-        f"#!{py}\n"
+    _make_py_cli_stub(
+        "icat",
         "import sys\n"
         "inode = sys.argv[-1]\n"
         "if inode == '42':\n"
         "    sys.stdout.buffer.write(b'Recovered via real icat branch!\\n')\n",
-        encoding="utf-8",
     )
-    icat_script.chmod(0o755)
-
-    photorec_script = fake_bin / "photorec"
-    photorec_script.write_text(
-        f"#!{py}\n"
+    _make_py_cli_stub(
+        "photorec",
         "import pathlib, sys\n"
         "d_idx = sys.argv.index('/d')\n"
         "prefix = pathlib.Path(sys.argv[d_idx + 1])\n"
@@ -327,9 +331,7 @@ def test_cli_branches_fls_icat_and_photorec(tmp_path: Path, monkeypatch: pytest.
         "out_dir.mkdir(parents=True, exist_ok=True)\n"
         "(out_dir / 'report.xml').write_text('<report/>')\n"
         "(out_dir / 'f0000100.pdf').write_bytes(b'%PDF-1.4\\n% carved\\n%%EOF\\n')\n",
-        encoding="utf-8",
     )
-    photorec_script.chmod(0o755)
 
     # Buat fake EvidenceContext dengan 1 partisi EXT4 (menguji mode_ext2 + start_sector=2048)
     dummy_img = tmp_path / "dummy.img"
