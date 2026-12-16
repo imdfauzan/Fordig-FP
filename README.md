@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://www.its.ac.id/wp-content/uploads/2020/07/Logo-ITS-1-300x185.png" alt="Logo Institut Teknologi Sepuluh Nopember" width="220"/>
+<img width="1644" height="228" alt="Lambang Wordmark ITS-Putih (3)" src="https://github.com/user-attachments/assets/aa70210e-0db5-4961-8613-b1ea99535f36" />
 
 # disktriage - Disk Image Triage and Recovery
 
