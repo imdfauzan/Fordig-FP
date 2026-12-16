@@ -1,18 +1,222 @@
-# Final Project - Forensik Digital
+<div align="center">
 
-## Topik
-> **8. Disk Image Triage and Recovery**
+<img src="https://www.its.ac.id/wp-content/uploads/2020/07/Logo-ITS-1-300x185.png" alt="Logo Institut Teknologi Sepuluh Nopember" width="220"/>
 
-**Tujuan Utama:** Menemukan dan memulihkan barang bukti dari sebuah *disk image*, termasuk file-file yang telah dihapus oleh pengguna, tanpa mengubah 1 byte pun barang bukti asli.
+# disktriage - Disk Image Triage and Recovery
+
+**Final Project Digital Forensics (ET234712) - Topik 8, Full Project**
+
+Departemen Teknologi Informasi · Fakultas Teknologi Elektro dan Informatika Cerdas
+Institut Teknologi Sepuluh Nopember · Semester Ganjil 2026/2027
+
+</div>
+
+---
+
+## Daftar Isi
+1. [Anggota Kelompok 4](#anggota-kelompok-4)
+2. [Inspiration](#inspiration)
+3. [What It Does](#what-it-does)
+4. [Arsitektur Sistem](#arsitektur-sistem)
+5. [How We Built It](#how-we-built-it)
+6. [Struktur Direktori](#struktur-direktori)
+7. [Cara Menjalankan](#cara-menjalankan)
+8. [Hasil Pengujian](#hasil-pengujian)
+9. [Challenges We Ran Into](#challenges-we-ran-into)
+10. [Accomplishments We're Proud Of](#accomplishments-were-proud-of)
+11. [What We Learned](#what-we-learned)
+12. [Referensi](#referensi)
+
+---
 
 ## Anggota Kelompok 4
 
-| Nama | NRP | Job | Status Modul |
-| :--- | :--- | :--- | :---: |
-| Imam Mahmud Dalil Fauzan | 5027241100 | Collect + Protect (`collect.py`, `protect.py`, `run_all.py`) | Selesai |
-| Ivan Syarifuddin | 5027241045 | Extract (`extract.py`) | Selesai |
-| M. Hikari Reiziq Rakhmadinta | 5027241079 | Detect (`detect.py`) | Selesai (teruji rootless; siap re-test CLI asli pasca-`setup`) |
-| Rafika Az Zahra Kusumastuti | 5027231050 | Reporting (`report.py`) | Selesai (NSRL filter + `report.pdf`, 5/5 test lulus) |
+| Nama | NRP | Modul | File Utama |
+| :--- | :--- | :--- | :--- |
+| Imam Mahmud Dalil Fauzan | 5027241100 | Collect + Protect | `collect.py`, `protect.py`, `run_all.py` |
+| Ivan Syarifuddin | 5027241045 | Extract | `extract.py` |
+| M. Hikari Reiziq Rakhmadinta | 5027241079 | Detect | `detect.py` |
+| Rafika Az Zahra Kusumastuti | 5027231050 | Report | `report.py` |
+
+**Dosen Pengampu:** Dr. Ir. Henning Titi Ciptaningtyas, S.Kom, M.Kom. dan Deka Julian Arrizki, S.Kom., M.Kom.
+
+---
+
+## Inspiration
+
+Saat seseorang menghapus file, isinya sebenarnya belum hilang. Sistem file hanya menandai entri dan ruangnya sebagai "bebas". Selama belum ditimpa data baru, file itu masih bisa dipulihkan, dan sering kali justru file yang sengaja dihapus inilah yang menjadi bukti terpenting dalam sebuah kasus.
+
+Masalahnya, memulihkan file saja tidak cukup. Di dunia forensik, bukti harus bisa dipertanggungjawabkan: image tidak boleh berubah walau satu byte, setiap langkah harus tercatat, dan setiap file hasil pemulihan harus bisa dibuktikan keasliannya. Melakukan semua itu secara manual dengan `mmls`, `fls`, `icat`, `photorec`, lalu menyalin hash satu per satu ke laporan, lambat dan rawan salah.
+
+Dari situ kami ingin membuat satu tool yang menjalankan seluruh proses triage, dari menerima bukti sampai laporan PDF, **dalam satu perintah**, tanpa mengorbankan prinsip forensik yang kami pelajari di kelas: *"If you touch it, log it"*.
+
+---
+
+## What It Does
+
+`disktriage` menerima sebuah *disk image* (`.img`/`.dd`) lalu secara otomatis:
+
+1. **Collect:** menyalin image ke folder kasus dengan permission *read-only* (`0444`), menghitung hash awal, dan membaca tabel partisi lewat `pytsk3`.
+2. **Protect:** menghitung MD5, SHA-1, dan SHA-256 untuk image dan setiap file output, lalu mencatat setiap aksi ke `custody.jsonl` yang saling terkait lewat hash (*hash-chained*).
+3. **Extract:** membangun *timeline* sistem file dalam UTC (`fls` + `mactime`), mengekstrak riwayat browser (Chrome, Edge, Brave, Firefox, Safari), serta *recent files* (`.lnk` dan `.xbel`).
+4. **Detect:** memulihkan file terhapus lewat metadata (`fls -d` + `icat`) dan *file carving* dengan PhotoRec di *unallocated space*, lalu memeriksa keutuhan setiap file tanpa mengubah byte-nya.
+5. **Report:** menyaring file yang dikenal aman (*known-good*) dengan database **NSRL**, lalu menulis `report.pdf` yang mencantumkan sumber setiap temuan (metode, inode, hash, dan status keutuhan).
+
+Di akhir pipeline, hash image dihitung ulang dan dibandingkan dengan hash awal (`INTEGRITY OK` / `INTEGRITY FAIL`), dan rantai custody diverifikasi dari awal sampai akhir.
+
+---
+
+## Arsitektur Sistem
+
+### Alur Modul
+
+```mermaid
+flowchart TB
+    A[("Disk Image (.img / .dd)")]
+
+    M1["1. Collect<br/>salin read-only 0444, buka via pytsk3<br/>→ manifest.json"]
+
+    M3["3. Extract<br/>fls + mactime, browser, .lnk, .xbel"]
+    M4A["4. Detect: Recovery<br/>fls -d + icat"]
+    M4B["4. Detect: Carving<br/>PhotoRec"]
+
+    T[("timeline.csv<br/>browser_history.csv<br/>recent_files.csv")]
+    R[("recovered/<br/>detect_summary.json")]
+
+    M2["2. Protect<br/>MD5 / SHA-1 / SHA-256 setiap file<br/>hash awal & akhir image → INTEGRITY OK"]
+    H[("hashes.csv<br/>custody.jsonl")]
+
+    N[("NSRL RDS")]
+    M5["5. Report<br/>filter known-good"]
+    P[("report.pdf")]
+
+    A -->|read-only| M1
+    M1 -->|file system| M3
+    M1 -->|entri terhapus| M4A
+    M1 -->|unallocated| M4B
+    M3 --> T
+    M4A --> R
+    M4B --> R
+    R -->|setiap file| M2
+    M2 --> H
+    T --> M5
+    H --> M5
+    N -.->|opsional| M5
+    M5 --> P
+```
+
+Selain `timeline.csv` dan `hashes.csv`, Report juga membaca `manifest.json` (hash awal dan partisi), `detect_summary.json` (status keutuhan file), dan `custody.jsonl` (status integritas dan rantai). Setelah `report.pdf` dibuat, hash-nya ikut dicatat ke custody sebagai `report_generated`.
+
+### Urutan Eksekusi `run_all.py`
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Investigator
+    participant R as run_all.py
+    participant C as Collect
+    participant E as Extract
+    participant D as Detect
+    participant P as Protect
+    participant Rp as Report
+    participant L as custody.jsonl
+
+    U->>R: python run_all.py --case-id case01 --image bukti.img
+    R->>C: [1/6] intake_evidence + write_manifest
+    C->>L: evidence_intake (hash awal)
+    R->>E: [2/6] run_extract
+    E->>L: extract_cmd, extract_artifact
+    R->>D: [3/6] run_detect
+    D->>L: detect_cmd, recover_file
+    R->>P: [4/6] hash file pulihan + export hashes.csv
+    R->>P: [5/6] finalize_integrity + verify_chain
+    P->>L: evidence_final, integrity_check
+    R->>Rp: [6/6] run_report
+    Rp->>L: report_generated (hash report.pdf)
+    R-->>U: INTEGRITY OK, Chain verified, report.pdf
+```
+
+### Chain of Custody
+
+Setiap baris `custody.jsonl` menyimpan field `prev`, yaitu SHA-256 dari baris sebelumnya. Jika satu baris diubah, rantai putus dan `verify_chain()` langsung mendeteksinya. Contoh di bawah diambil dari `custody.jsonl` case01 (26 entri).
+
+```mermaid
+flowchart LR
+    E1["Entri 1: evidence_intake<br/>prev = 000...000 (genesis)"] --> E2["Entri 2: extract_start<br/>prev = sha256 entri 1"]
+    E2 --> E3["..."]
+    E3 --> E4["Entri 25: integrity_check<br/>prev = sha256 entri 24"]
+    E4 --> E5["Entri 26: report_generated<br/>prev = sha256 entri 25"]
+```
+
+---
+
+## How We Built It
+
+### Tech Stack
+
+| Komponen | Kegunaan | Dipakai di |
+| :--- | :--- | :--- |
+| Python 3.12 | Bahasa utama seluruh tool | Semua modul |
+| `pytsk3` | Membuka image, membaca tabel partisi, dan menelusuri sistem file secara *read-only*; fallback jika CLI Sleuth Kit tidak ada | Collect, Extract, Detect |
+| `hashlib` | Hash MD5, SHA-1, SHA-256 | Protect, Detect, Report |
+| The Sleuth Kit: `fls`, `mactime` | Bodyfile dan timeline sistem file (UTC) | Extract |
+| The Sleuth Kit: `fls -d`, `icat` | Daftar entri terhapus dan salin isi file per inode | Detect |
+| PhotoRec (TestDisk) | *File carving* berbasis signature di *unallocated space* | Detect |
+| `sqlite3` | Membaca riwayat browser (Chrome, Firefox, Safari) dan NSRL RDS v3 | Extract, Report |
+| `xml.etree`, `struct` | Parsing `recently-used.xbel` dan `.lnk`; parsing signature saat carving | Extract, Detect |
+| `reportlab` | Membuat `report.pdf` | Report |
+| `pytest` | Unit test dan integration test | Semua modul |
+| `dosfstools`, `ntfs-3g`, `e2fsprogs`, `mtools` | Membuat disk image uji (FAT32, NTFS, ext4) | `create_test_images.sh`, `test_extract.py` |
+| WSL2 Ubuntu / Fedora | Lingkungan pengembangan dan pengujian | Semua anggota |
+
+### Aturan Bersama Antar Modul
+1. **Bukti read-only.** Tidak ada modul yang me-*mount* image dalam mode *read-write* atau mengubah byte file di `out/recovered/`.
+2. **Semua waktu UTC** dalam format ISO-8601.
+3. **Setiap output wajib di-hash dan dicatat** lewat `custody.hash_and_log(path, action=..., source_method=..., source_inode=...)`.
+4. **Offset sektor vs byte.** `pytsk3.FS_Info` memakai `offset_bytes`, sedangkan CLI Sleuth Kit (`fls -o`, `icat -o`) memakai `start_sector`. Keduanya disimpan di setiap entri partisi pada `manifest.json`.
+
+### Modul 1: Collect — `disktriage/collect.py` (Imam)
+- `intake_evidence(source_image, case_dir, custody, expected_hash=None)` menyalin image ke `cases/<id>/evidence/`, mengubah permission ke `0444`, dan mencatat hash awal.
+- `EvidenceContext(image_path)` membuka image via `pytsk3.Img_Info` dan menyediakan `partitions` (berisi `index`, `start_sector`, `offset_bytes`, `fstype`, `block_size`) serta `open_fs(part)`.
+- `write_manifest(...)` menulis `manifest.json`.
+- `finalize_integrity(...)` menghitung hash akhir dan membandingkannya dengan hash awal.
+
+### Modul 2: Protect — `disktriage/protect.py` (Imam)
+- `hash_file(path)` menghitung MD5, SHA-1, dan SHA-256 dalam satu kali baca.
+- `CustodyLog(path, case_id)` menyediakan `append(action, target, **extra)` dan `hash_and_log(path, action, **extra)`.
+- `verify_chain(custody_path)` memverifikasi seluruh rantai `prev`.
+- `export_hashes_csv(custody_path, csv_path)` menulis kolom `path, size, md5, sha1, sha256, source_method, source_inode, ts_utc`.
+
+### Modul 3: Extract — `disktriage/extract.py` (Ivan)
+`run_extract(ctx, custody, out_dir, work_dir, manifest=None)`:
+1. `fls -r -m <prefix> -z UTC -o <start_sector>` per partisi menghasilkan `work/bodyfile.txt` (fallback walker `pytsk3`).
+2. `mactime -b bodyfile -d -y -z UTC` menghasilkan `out/timeline_mactime.csv`.
+3. Artefak browser (`History`, `places.sqlite`, `History.db`, beserta `-wal`/`-journal`), `*.lnk`, dan `recently-used.xbel` disalin ke `out/artifacts/`.
+4. Hasil parsing ditulis ke `browser_history.csv` dan `recent_files.csv`.
+5. Semua event digabung menjadi super-timeline `timeline.csv` (`timestamp_utc, macb, source, partition, inode, path, deleted, size, mode, description`).
+
+> Timestamp FAT tidak menyimpan zona waktu, jadi diasumsikan UTC. Pada FAT, huruf pertama nama file terhapus diganti `_` (perilaku normal FAT).
+
+### Modul 4: Detect — `disktriage/detect.py` (Hikari)
+`run_detect(ctx, custody, out_dir, work_dir, manifest=None)` bekerja dalam tiga lapis:
+1. **Metadata recovery:** `fls -r -d -p` + `icat -r` ke `out/recovered/icat/p<index>/`. Direktori, entri virtual (`$MFT`, `$OrphanFiles`), inode `(realloc)`, dan hasil 0 byte dilewati. Fallback: `pytsk3` (`pytsk3_deleted`).
+2. **Carving:** PhotoRec non-interaktif (`/cmd`) ke `out/recovered/photorec/`, tetap jalan walaupun boot sector rusak. File yang identik dengan file aktif atau duplikat dibuang berdasarkan SHA-256. Fallback: carver Python untuk JPEG, PNG, PDF, GIF, dan ZIP (`python_carver`).
+3. **Validasi keutuhan read-only:** pemeriksaan header/footer (`intact`, `truncated_or_corrupted`, `header_mismatch_or_corrupted`, `unverified_binary`) disimpan ke `out/detect_summary.json`.
+
+### Modul 5: Report — `disktriage/report.py` (Rafika)
+```python
+run_report(manifest_path, custody_path, hashes_csv_path, timeline_csv_path,
+           out_dir, integrity_ok, chain_ok, nsrl_path=None) -> dict
+# {"status": "ok", "report_pdf", "integrity_ok", "chain_ok", "sha256",
+#  "counts": {"total_recovered", "unique_sha256", "known_good", "evidence", "nsrl_hashes_loaded"}}
+```
+1. Membaca seluruh output modul 1–4. File opsional yang tidak ada tidak membuat program gagal.
+2. Memuat NSRL dari `--nsrl` atau env `DISKTRIAGE_NSRL`: RDS v3 SQLite (dibuka `mode=ro`), CSV legacy `NSRLFile.txt`, atau `.txt` satu hash per baris. Hash dinormalisasi ke huruf kecil.
+3. Hanya baris dengan `source_method` hasil recovery (`icat`, `pytsk3_deleted`, `photorec`, `python_carver`, `unregistered_recovery`) yang diproses. File dikelompokkan per SHA-256, jadi file yang ditemukan `icat` dan PhotoRec sekaligus hanya muncul sekali.
+4. Menyusun `report.pdf` berisi: ringkasan kasus dan integritas, hasil pemulihan dan filter NSRL, timeline UTC dan artefak, serta lampiran audit custody.
+5. Mendaftarkan `report.pdf` ke custody (`action="report_generated"`, `source_method="report"`).
+
+> Tanpa NSRL, tidak ada file yang dibuang. Lebih aman menampilkan semua temuan daripada menyembunyikan file yang belum terbukti aman.
 
 ---
 
@@ -21,256 +225,137 @@
 ```text
 Fordig-FP/
 ├── disktriage/
-│   ├── __init__.py
-│   ├── protect.py                  # [A] Hashing (MD5/SHA-1/SHA-256), CustodyLog (hash-chained), export hashes.csv
-│   ├── collect.py                  # [A] Evidence intake (read-only), EvidenceContext (pytsk3), manifest.json, integrity check
-│   ├── extract.py                  # [B] Bodyfile (fls) + mactime, super-timeline, riwayat browser, recent files (.lnk/.xbel)
-│   ├── detect.py                   # [C] Recovery deleted files (fls -d / icat) & carving (PhotoRec) + validasi keutuhan read-only
-│   └── report.py                   # [D] Filter NSRL & pembuatan report.pdf
+│   ├── collect.py                  # Collect: intake read-only, EvidenceContext, manifest, integrity
+│   ├── protect.py                  # Protect: hashing, CustodyLog, verify_chain, hashes.csv
+│   ├── extract.py                  # Extract: timeline, riwayat browser, recent files
+│   ├── detect.py                   # Detect: fls -d / icat, PhotoRec, validasi keutuhan
+│   └── report.py                   # Report: filter NSRL, report.pdf
 ├── scripts/
-│   ├── create_test_images.sh       # Pembuat 4 test image sintetik (FAT32, NTFS, ext4, MBR+FAT32) + answer_key.csv
-│   ├── generate_handoff_samples.py # Generator contoh manifest.json, custody.jsonl, hashes.csv untuk tim
-│   ├── setup_fedora.sh             # Setup environment alternatif untuk Fedora Linux (dnf)
-│   └── benchmark_detect.py         # Benchmark akurasi Detect (teammate / unseen-hard / dftt11)
-├── docs/
-│   ├── PRD.md                      # Product Requirements Document Modul Detect
-│   ├── MEMORY.md                   # Catatan teknis perilaku filesystem (FAT32/NTFS/ext4), PhotoRec, & audit tim
-│   └── HISTORY.md                  # Log perkembangan & hasil pengujian
-├── examples/
-│   └── handoff_sample/             # Contoh output A untuk acuan B, C, D
-├── tests/
-│   ├── test_protect.py
-│   ├── test_collect.py
-│   ├── test_extract.py             # Image FAT32 sintetik via mtools (tanpa root)
-│   ├── test_detect.py              # Unit & integration test Detect (rootless FAT32, raw carving, mock CLI, run_all)
-│   └── test_report.py              # Unit & integration test Report (PDF, NSRL, dedup, custody)
-├── cases/
-│   └── <case_id>/
-│       ├── evidence/               # Disk image bukti read-only (0444)
-│       ├── custody/
-│       │   └── custody.jsonl       # Log append-only berantai hash SHA-256
-│       ├── work/                   # File sementara (bodyfile, carve temp, dll.)
-│       └── out/                    # manifest.json, timeline.csv, timeline_mactime.csv, browser_history.csv,
-│                                   # recent_files.csv, extract_summary.json, detect_summary.json,
-│                                   # artifacts/, recovered/icat/, recovered/photorec/, hashes.csv, report.pdf
-├── walktrough/
-│   ├── Job Orang A.md              # Detail pengerjaan Orang A (Collect + Protect)
-│   ├── Walktrough Orang A.md       # Walkthrough & log terminal Orang A
-│   ├── Job Orang B.md              # Detail pengerjaan Orang B (Extract)
-│   ├── Walkthrough Orang B.md      # Walkthrough & log terminal Orang B
-│   ├── Job Orang C.md              # Detail pengerjaan Orang C (Detect)
-│   ├── Walkthrough Orang C.md      # Walkthrough, log terminal & screenshot Orang C
-│   ├── Job Orang D.md              # Detail pengerjaan Orang D (Report)
-│   ├── Walkthrough Orang D.md      # Walkthrough & log terminal Orang D
-│   ├── Panduan Menjalankan Repo.md # Panduan praktis menjalankan seluruh repo (Ubuntu/WSL & Fedora)
-│   └── screenshots/
-│       └── detect_verification_terminal.png
-├── run_all.py                      # Pipeline runner utama (6 tahap)
-├── setup.sh                        # Setup environment di PC Server (WSL Ubuntu)
-├── requirements.txt                # Dependensi Python
-├── Final-Project-Brief.md          # Brief Project
-└── README.md
+│   ├── create_test_images.sh       # 4 test image (FAT32, NTFS, ext4, MBR+FAT32) + answer_key.csv
+│   ├── generate_handoff_samples.py # Contoh manifest/custody/hashes untuk tim
+│   ├── setup_fedora.sh             # Setup alternatif untuk Fedora
+│   └── benchmark_detect.py         # Benchmark akurasi Detect
+├── tests/                          # test_protect, test_collect, test_extract, test_detect, test_report
+├── docs/                           # PRD.md, MEMORY.md, HISTORY.md
+├── examples/handoff_sample/        # Contoh output Collect/Protect
+├── walktrough/                     # Job & Walkthrough tiap anggota + panduan menjalankan repo
+├── cases/<case_id>/                # Dibuat otomatis saat pipeline jalan
+│   ├── evidence/                   #   image bukti (0444)
+│   ├── custody/custody.jsonl       #   log append-only berantai SHA-256
+│   ├── work/                       #   file sementara
+│   └── out/                        #   manifest, timeline, recovered/, hashes.csv, report.pdf
+├── run_all.py                      # Pipeline runner 6 tahap
+├── setup.sh                        # Setup WSL / Ubuntu
+├── requirements.txt
+└── Final-Project-Brief.md
 ```
 
 ---
 
-## Aturan Antar Modul (Untuk A, B, C, D)
+## Cara Menjalankan
 
-### Aturan Umum
-1. **Read-Only Evidence**: Tidak ada modul yang boleh membuka atau me-*mount* image bukti dalam mode *read-write*, dan tidak ada modul yang boleh mengubah byte file hasil pemulihan di `out/recovered/`.
-2. **Standar Waktu UTC**: Semua timestamp wajib dalam zona waktu **UTC** (ISO-8601).
-3. **Wajib Hashing & Custody Logging**: Setiap file output yang dihasilkan modul mana pun (mis. `timeline.csv`, file hasil recovery/carving, laporan) **wajib** didaftarkan melalui:
-   ```python
-   custody.hash_and_log(file_path, action="...", source_method="...", source_inode="...")
-   ```
-4. **Offset Sektor vs Byte**:
-   - `pytsk3.FS_Info(img, offset=...)` menggunakan **byte** (`part["offset_bytes"]`).
-   - Sleuth Kit CLI (`fls -o <sektor>`, `fsstat -o <sektor>`, `icat -o <sektor>`, `mmls -o <sektor>`) menggunakan **sektor** (`part["start_sector"]`).
-   - Keduanya sudah disimpan di setiap entri partisi pada `ctx.partitions` dan `manifest.json`.
-5. Buat 2 file yang menjelaskan pengerjaan kalian di folder `walktrough/` (`Job Orang X.md` dan `Walkthrough Orang X.md`).
-
----
-
-## Antarmuka Tiap Modul
-
-### Modul 1: Collect (`disktriage/collect.py`) — Orang A
-- `EvidenceContext(image_path)`:
-  - `ctx.image_path`: path string ke image bukti.
-  - `ctx.img`: objek `pytsk3.Img_Info` (*read-only*).
-  - `ctx.partitions`: list dict berisi `index`, `desc`, `start_sector`, `offset_bytes`, `length_sectors`, `fstype`, `block_size`.
-  - `ctx.open_fs(part)`: mengembalikan `pytsk3.FS_Info` untuk partisi tersebut.
-  - `ctx.get_allocated_partitions()`: partisi yang memiliki `fstype` valid.
-- `intake_evidence(source_image, case_dir, custody, expected_hash=None, copy_image=True)`: menyalin image bukti ke `cases/<id>/evidence/`, mengatur permission *read-only* (`0444`), dan mencatat hash awal.
-- `write_manifest(ctx, initial_hashes, manifest_path, case_id, expected_check=None)`: menulis `manifest.json`.
-- `finalize_integrity(evidence_path, initial_hashes, custody)`: menghitung hash akhir setelah pipeline selesai dan membandingkan dengan hash awal (`INTEGRITY OK` / `INTEGRITY FAIL`).
-
-### Modul 2: Protect (`disktriage/protect.py`) — Orang A
-- `hash_file(path, chunk=1 << 20)`: menghitung MD5, SHA-1, SHA-256, dan ukuran byte dalam 1 kali baca.
-- `CustodyLog(path, case_id, actor=None)`:
-  - `custody.append(action, target, **extra)`
-  - `custody.hash_and_log(path, action="hash", **extra)` → menghitung MD5, SHA-1, SHA-256 sekaligus dalam 1 kali baca, mencatat ke `custody.jsonl` dengan rantai `prev`, lalu mengembalikan `{"md5", "sha1", "sha256", "size"}`.
-- `verify_chain(custody_path)`: memverifikasi seluruh rantai hash `prev` di `custody.jsonl`.
-- `export_hashes_csv(custody_path, csv_path)`: mengekspor kolom `path, size, md5, sha1, sha256, source_method, source_inode, ts_utc`.
-
-### Modul 3: Extract (`disktriage/extract.py`) — Orang B
-- Signature: `run_extract(ctx, custody, out_dir, work_dir, manifest=None) -> dict`
-- Return: `{"status": "ok" | "empty", "timeline_csv", "browser_history_csv", "recent_files_csv", "artifacts", "counts"}`
-- Alur:
-  1. `fls -r -m <prefix> -z UTC -o <start_sector>` per partisi → `work/bodyfile.txt` (fallback walker `pytsk3` jika `fls` tidak ada).
-  2. `mactime -b bodyfile -d -y -z UTC` → `out/timeline_mactime.csv` (output mentah TSK).
-  3. Telusuri FS via `pytsk3` (termasuk entri terhapus), salin artefak ke `out/artifacts/`: `History` (Chrome/Edge/Brave), `places.sqlite` (Firefox), `History.db` (Safari), `*.lnk` di folder `Recent`, `recently-used.xbel`, beserta file `-wal`/`-journal`.
-  4. Parse riwayat browser (visit + download) pada salinan kerja → `out/browser_history.csv`.
-  5. Parse `.lnk` / `.xbel` + 50 file terbaru dari metadata FS → `out/recent_files.csv`.
-  6. Gabungkan semua event → `out/timeline.csv` (super-timeline, urut waktu, UTC) + ringkasan `out/extract_summary.json`.
-- Kolom `timeline.csv` (dipakai Report): `timestamp_utc, macb, source, partition, inode, path, deleted, size, mode, description`.
-  - `source`: `filesystem`, `browser:<nama>`, `windows_lnk`, `xbel_added` / `xbel_modified` / `xbel_visited`.
-  - `partition`: `p<index>` sesuai `manifest.json`.
-  - `deleted=True` untuk entri yang ditandai `(deleted)` oleh `fls`.
-- Catatan: waktu FAT tidak punya zona waktu sehingga diasumsikan UTC. Pada FAT, huruf pertama nama file terhapus diganti `_` (perilaku normal FAT).
-- Menjalankan modul ini saja: `python -m disktriage.extract <image> --case-id <id>`
-
-### Modul 4: Detect (`disktriage/detect.py`) — Orang C
-- Signature: `run_detect(ctx, custody, out_dir, work_dir, manifest=None) -> dict`
-- Return: `{"status": "ok", "recovered_dir": Path, "recovered_count": int, "unique_sha256_count": int, "counts": dict, "summary_json": Path}`
-- Alur 3 Lapis:
-  1. **Hash File Aktif (*Read-Only*):** Membaca file aktif (non-deleted) via `pytsk3` untuk mencegah file aktif yang tidak dihapus ikut terhitung sebagai hasil *carving*.
-  2. **Layer 1 — Metadata Deleted Recovery (`out/recovered/icat/p<index>/`):**
-     - Menjalankan `fls -r -d -p -o <start_sector> <image>` lalu mengekstrak isi file dengan `icat -r -o <start_sector> <image> <inode>`.
-     - Otomatis melewati direktori (`d/d`), entri virtual (`$OrphanFiles`, `$FAT*`, `$MFT`, dll.), inode `0` rusak, inode `(realloc)` (yang sudah dipakai ulang file aktif baru), dan hasil 0 byte (mis. `ext4` yang pointer bloknya dinolkan saat `rm`).
-     - Jika binary `fls`/`icat` tidak ada di `PATH`, otomatis menggunakan fallback *read-only* `pytsk3` (`source_method="pytsk3_deleted"`).
-  3. **Layer 2 — Unallocated Space Carving (`out/recovered/photorec/`):**
-     - Menjalankan `PhotoRec` non-interaktif (`/cmd`) di folder kerja sementara (`cwd=work_dir/photorec_raw` agar `photorec.ses` tidak mengotori root repo), tetap berjalan meskipun *boot sector* / sistem file rusak total (`partitions == []`).
-     - Jika binary `photorec` tidak ada di `PATH`, otomatis menggunakan fallback *signature carver* Python murni (`JPEG`, `PNG`, `PDF`, `GIF`, `ZIP`, dengan `source_method="python_carver"`).
-     - Menyaring file aktif & duplikat identik berdasarkan SHA-256.
-  4. **Layer 3 — Validasi Keutuhan File (*Read-Only*) & Summary (`out/detect_summary.json`):**
-     - Memeriksa *magic header/footer* setiap file pulihan **tanpa mengubah 1 byte pun** (`intact`, `truncated_or_corrupted`, `header_mismatch_or_corrupted`, atau `unverified_binary`) agar hash SHA-256 tetap 100% autentik terhadap kunci jawaban.
-- Pencatatan Custody:
-  - Setiap file pulihan dipanggilkan `custody.hash_and_log(path, action="recover_file", source_method=..., source_inode=..., source_path=..., partition=..., file_health=...)`.
-  - Nilai `source_method` yang dihasilkan Detect: `"icat"` / `"pytsk3_deleted"` (Layer 1) dan `"photorec"` / `"python_carver"` (Layer 2).
-  - Setiap perintah CLI (`fls`, `icat`, `photorec`) dicatat sebagai `action="detect_cmd"`.
-- Menjalankan modul ini saja: `python -m disktriage.detect <image> --case-id <id>`
-- Benchmark akurasi: `python scripts/benchmark_detect.py --suite teammate | unseen-hard | dftt11`
-
-> **Catatan Kejujuran Verifikasi Modul 4 (Anti-Overclaim):**
-> Di lingkungan Fedora tanpa `sudo`, seluruh 7/7 test `tests/test_detect.py` (termasuk mock cabang CLI `fls`/`icat`/`photorec`), benchmark `unseen-hard` (9/9), dan replika payload `create_test_images.sh` pada FAT32, MBR+FAT32, dan EXT4 (`debugfs rm`) sudah lulus dengan `INTEGRITY OK` dan `Newly hashed recovered files: 0`. Verifikasi dengan binary asli `fls`/`icat`/`photorec` serta `test_ntfs.img` dan `test_ext4.img` hasil *kernel mount* tetap perlu dijalankan satu kali setelah `./setup.sh` (Ubuntu) atau `bash scripts/setup_fedora.sh` (Fedora) + `sudo bash scripts/create_test_images.sh`.
-
----
-
-### Modul 5: Report (`disktriage/report.py`) — Panduan Handoff untuk Orang D (Rafika)
-
-> **Status: Selesai.** Detail implementasi di [walktrough/Job Orang D.md](walktrough/Job%20Orang%20D.md).
-> - Signature: `run_report(..., integrity_ok, chain_ok, nsrl_path=None) -> {"status": "ok", "report_pdf", "sha256", "counts", ...}`
-> - NSRL: `--nsrl <file>` atau env `DISKTRIAGE_NSRL` (RDS v3 `.db`, CSV, atau `.txt` 1 hash/baris). Tanpa NSRL tidak ada file yang dibuang.
-> - `report.pdf` dicatat ke custody dengan `action="report_generated"`, `source_method="report"`.
-> - Menjalankan modul ini saja: `python -m disktriage.report --case-dir cases/<case_id> [--nsrl <file>]`
-
-Modul 1–4 sudah menyiapkan seluruh file output terstruktur di `cases/<case_id>/out/` sehingga Orang D tinggal membaca, menyaring NSRL, dan menyusun `out/report.pdf`.
-
-#### Kontrak Fungsi (dipanggil otomatis oleh `run_all.py` tahap `[6/6]`)
-```python
-def run_report(
-    manifest_path: Path,
-    custody_path: Path,
-    hashes_csv_path: Path,
-    timeline_csv_path: Path | None,
-    out_dir: Path,
-    integrity_ok: bool,
-    chain_ok: bool,
-    nsrl_path: Path | None = None,
-) -> dict[str, Any]:
-    # Return:
-    # {"status": "ok", "report_pdf": Path, "integrity_ok": integrity_ok, "chain_ok": chain_ok,
-    #  "sha256": str, "counts": {"total_recovered", "unique_sha256", "known_good", "evidence", "nsrl_hashes_loaded"}}
-```
-
-#### Peta File Input yang Sudah Tersedia untuk `report.py`
-| File Input | Asal Modul | Isi Penting yang Siap Dipakai di `report.pdf` |
-| :--- | :---: | :--- |
-| `manifest_path` (`out/manifest.json`) | Collect (A) | `case_id`, path bukti, `initial_hashes` (`md5`/`sha1`/`sha256`/`size`), daftar partisi (`index`, `fstype`, `start_sector`, `offset_bytes`). |
-| `custody_path` (`custody/custody.jsonl`) | Protect (A) | Seluruh log aksi UTC berantai hash (`evidence_intake`, `extract_cmd`, `detect_cmd`, `recover_file`, `evidence_final`, `integrity_check`). |
-| `hashes_csv_path` (`out/hashes.csv`) | Protect (A) | Kolom: `path, size, md5, sha1, sha256, source_method, source_inode, ts_utc`. **Penting:** lihat tips filter di bawah! |
-| `timeline_csv_path` (`out/timeline.csv`) | Extract (B) | Super-timeline UTC terurut waktu (`timestamp_utc, macb, source, partition, inode, path, deleted, size, mode, description`). |
-| `out_dir / "browser_history.csv"` *(opsional, cek `.exists()`)* | Extract (B) | Daftar visit & download browser (`Chrome`, `Edge`, `Firefox`, `Safari`). |
-| `out_dir / "recent_files.csv"` *(opsional, cek `.exists()`)* | Extract (B) | Daftar `.lnk`, `.xbel`, dan 50 file terbaru dari metadata FS. |
-| `out_dir / "extract_summary.json"` *(opsional)* | Extract (B) | Statistik ringkas (`bodyfile_entries`, `deleted_entries`, `timeline_events`, `browser_events`, `recent_entries`). |
-| `out_dir / "detect_summary.json"` *(opsional, cek `.exists()`)* | Detect (C) | Ringkasan recovery lengkap: `metadata_engine`, `carving_engine`, `counts` (`recovered_total`, `unique_sha256`, `health_breakdown`), serta array `recovered_files` berisi `source_path`, `source_method`, `source_inode`, `md5`/`sha1`/`sha256`, dan `health.status` (`intact` vs `truncated_or_corrupted`). |
-
-#### Tips Penting Saat Menyaring `hashes.csv` & NSRL di `report.py`
-1. **Filter Baris Recovery dari `hashes.csv`:** Karena `export_hashes_csv()` di `run_all.py` mengekspor *semua* file yang pernah di-hash (termasuk `intake`, `integrity_final`, `fls_mactime`, `extract_summary`, `detect_summary`), saat melakukan **NSRL known-good filtering** fokuslah pada baris dengan:
-   ```python
-   RECOVERED_METHODS = {"icat", "pytsk3_deleted", "photorec", "python_carver", "unregistered_recovery"}
-   ```
-2. **Pencocokan NSRL:** `hashes.csv` sudah menyediakan kolom **`md5`** dan **`sha1`** dalam huruf kecil (*lowercase hex*). Saat membandingkan dengan database NSRL RDS (yang biasanya berformat *UPPERCASE hex* di SQLite/CSV), cukup normalisasi keduanya dengan `.upper()` atau `.lower()`.
-3. **File Pulihan yang Sama Ditemukan Dua Metode:** Karena `icat` dan `photorec` bisa sama-sama memulihkan file terhapus yang identik (mis. `deleted_photo.jpg`), Anda bisa mengelompokkan atau menandai duplikat berdasarkan **`sha256`** (jumlah unik sudah tersedia langsung di `detect_summary.json["counts"]["unique_sha256"]`).
-4. **Rekomendasi Struktur `out/report.pdf` (Mengacu Rubrik Week 15 Slide 31 — 15 Poin):**
-   - **Ringkasan Kasus & Integritas:** `case_id`, nama/ukuran/SHA-256 bukti awal & akhir, status `INTEGRITY OK / FAIL`, status `Custody Chain Verified`, dan tabel partisi dari `manifest.json`.
-   - **Hasil Pemulihan File (Detect) + Filter NSRL:** Jumlah total file pulihan, jumlah *known-good* yang dibuang NSRL, dan tabel barang bukti tersisa (nama/path, metode `icat`/`photorec`, `inode`, `SHA-256`, dan status keutuhan `intact`/`truncated_or_corrupted` dari `detect_summary.json`).
-   - **Ringkasan Timeline (UTC) & Artefak (Extract):** Cuplikan event penting dari `timeline.csv` (terutama entri `deleted=True`), ringkasan `browser_history.csv`, dan `recent_files.csv`.
-   - **Lampiran Audit Custody:** Ringkasan jumlah entri di `custody.jsonl` dan hash baris terakhir sebagai bukti rantai tidak terputus.
-   - Jangan lupa daftarkan `report.pdf` (bila diperlukan di luar `run_all.py`) dan pastikan file `report.pdf` tersimpan di `out_dir / "report.pdf"`.
-
----
-
-## Catatan Update
-
-### Setelah `git pull` commit Report (`918ce47`) — wajib 1x
-Modul Report menambah dependensi baru **`reportlab`**. Tanpa ini, `run_all.py` langsung error saat `import disktriage.report`.
-```bash
-source .venv/bin/activate
-pip install -r requirements.txt
-```
-Sejak commit ini, `run_all.py` tahap `[6/6]` otomatis membuat `cases/<case_id>/out/report.pdf`.
-
-### Test yang Masih Gagal di WSL Ubuntu (perlu dicek pemilik modul)
-Hasil `pytest -v` di WSL Ubuntu dengan `fls`/`icat`/`photorec` asli dan `test_data/` dari `create_test_images.sh`: **22 passed, 3 failed**.
-
-| Test | Pemilik | Penyebab | Saran Perbaikan |
-| :--- | :---: | :--- | :--- |
-| `test_collect.py::test_real_images_with_pytsk3[test_mbr_fat32.img]` | A (Imam) | Di WSL, `losetup -P` tidak membuat device `${LOOP_DEV}p1`, sehingga partisi tidak ter-format (`mmls` menampilkan partisi FAT32, tetapi `fsstat -o 2048` → *Cannot determine file system type*). Kode Collect sendiri tidak salah. | Di `scripts/create_test_images.sh` baris 139–142, pakai loop device ber-offset: `losetup -f --show -o $((2048*512)) --sizelimit $((129024*512)) "$img_path"`, lalu `mkfs.vfat` dan `mount` langsung ke `$LOOP_DEV`. |
-| `test_detect.py::test_run_detect_corrupted_filesystem_carving` | C (Hikari) | Lulus hanya dengan `python_carver` (fallback). Dengan `photorec` asli terpasang, JPEG hasil carving memiliki SHA-256 berbeda dari JPEG sumber. | Uji ulang dengan `photorec` asli (`sudo dnf install testdisk`), lalu sesuaikan assertion atau penanganan JPEG. |
-| `test_detect.py::test_cli_branches_fls_icat_and_photorec` | C (Hikari) | Path repo mengandung spasi (mis. `Tahun 4/Semester 7`), sehingga shebang `#!<sys.executable>` pada stub `fls`/`icat` tidak bisa dieksekusi. | Pakai shebang `#!/usr/bin/env python3`, atau simpan repo di path tanpa spasi. |
-
-### Catatan Git di WSL
-Jika repo di-clone dari Windows lalu dibuka di WSL, beberapa file (`.gitignore`, `pytest.ini`, `examples/handoff_sample/*`) bisa tampil `modified` padahal isinya sama — hanya beda akhir baris CRLF/LF (cek: `git diff --ignore-cr-at-eol --stat` → kosong). **Jangan `git add .`**; add file milik sendiri satu per satu.
-
----
-
-## Cara Menjalankan & Menguji
-
-Panduan lengkap tersedia di [walktrough/Panduan Menjalankan Repo.md](walktrough/Panduan%20Menjalankan%20Repo.md). Ringkasannya:
+Panduan lengkap ada di [walktrough/Panduan Menjalankan Repo.md](walktrough/Panduan%20Menjalankan%20Repo.md).
 
 ```bash
-cd Fordig-FP
-
-# 1. Setup environment (cukup 1x)
-#    - Di PC Server / WSL Ubuntu:
+# 1. Setup environment (cukup sekali)
 chmod +x setup.sh scripts/create_test_images.sh
-./setup.sh && sudo apt install -y mtools
-#    - Atau di Fedora Linux:
-bash scripts/setup_fedora.sh
+./setup.sh && sudo apt install -y mtools      # WSL / Ubuntu
+# bash scripts/setup_fedora.sh                # atau Fedora
 
 source .venv/bin/activate
-pip install -r requirements.txt   # memastikan reportlab (modul Report) ikut terpasang
+pip install -r requirements.txt               # termasuk reportlab untuk modul Report
 
 # 2. Buat 4 disk image latihan + answer_key.csv
 sudo bash scripts/create_test_images.sh
 
-# 3. Jalankan seluruh unit & integration test (25 test saat test_data/ sudah dibuat)
+# 3. Jalankan semua test
 pytest -v
 
-# 4. Jalankan pipeline lengkap pada 1 disk image (tahap [6/6] menghasilkan out/report.pdf)
-python run_all.py --case-id case01 --image test_data/test_mbr_fat32.img
+# 4. Jalankan pipeline lengkap dalam satu perintah
+python run_all.py --case-id case01 --image test_data/test_fat32.img
 
-# 5. Jalankan benchmark akurasi Detect
-python scripts/benchmark_detect.py --suite teammate
-python scripts/benchmark_detect.py --suite unseen-hard
-
-# 6. (Opsional) Buat ulang report.pdf dengan filter NSRL tanpa mengulang pipeline
-python -m disktriage.report --case-dir cases/case01 --nsrl /path/ke/NSRL.db
-#    atau sekaligus saat pipeline:
+# 5. (Opsional) Dengan filter NSRL
 DISKTRIAGE_NSRL=/path/ke/NSRL.db python run_all.py --case-id case02 --image <image>
+
+# 6. (Opsional) Buat ulang report.pdf tanpa mengulang pipeline
+python -m disktriage.report --case-dir cases/case01 --nsrl /path/ke/NSRL.db
 ```
 
-**Catatan:**
-- Jika anggota tim memakai PC Server Lab Ubuntu yang sama, tidak perlu mengulang `./setup.sh` dan `create_test_images.sh` — cukup aktifkan `.venv` dengan `source .venv/bin/activate`, lalu jalankan `pip install -r requirements.txt` sekali agar `reportlab` terpasang.
-- Hasil laporan tersimpan di `cases/<case_id>/out/report.pdf`. Di WSL, buka foldernya dengan `explorer.exe "cases\\case01\\out"`.
+Opsi lain `run_all.py`: `--cases-root`, `--skip-extract`, `--skip-detect`, `--skip-report`. Setiap modul juga bisa dijalankan sendiri, misalnya `python -m disktriage.extract <image> --case-id <id>` atau `python -m disktriage.detect <image> --case-id <id>`.
+
+Hasil akhir tersimpan di `cases/<case_id>/out/report.pdf`. Di WSL, buka foldernya dengan `explorer.exe "cases\\case01\\out"`.
+
+> Folder `cases/*/out/` sengaja tidak di-push ke Git karena berisi bukti dan hasil olahan bukti. `report.pdf` selalu dibuat ulang dari image yang diuji.
+
+---
+
+## Hasil Pengujian
+
+### Pipeline pada `test_fat32.img` (WSL2 Ubuntu, `fls`/`icat`/`photorec` asli)
+
+| Pemeriksaan | Hasil |
+| :--- | :--- |
+| SHA-256 awal vs akhir | `89bae317…4fcb021e9c` = `89bae317…4fcb021e9c` → **INTEGRITY OK** |
+| Chain of custody | **Chain verified**, 26 entri (termasuk `report_generated`) |
+| Timeline | 9 entri bodyfile, 3 entri terhapus, 10 event, 5 recent files |
+| File pulihan | 4 file (3 via `icat`, 1 via PhotoRec), 3 SHA-256 unik, semua `intact` |
+
+| File terhapus | Inode | Metode | Cocok dengan `answer_key.csv` |
+| :--- | :---: | :--- | :---: |
+| `deleted_secret.txt` | 9 | icat | Cocok |
+| `deleted_photo.jpg` | 12 | icat | Cocok |
+| `deleted_doc.pdf` | 15 | icat + photorec | Cocok |
+| `active_note.txt` (file aktif) | 6 | - | Cocok, tapi tidak ikut terpulihkan |
+
+### Filter NSRL
+
+| Kasus | NSRL | File pulihan | SHA-256 unik | Known-good | Barang bukti |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| case01 | Ya (1 hash uji) | 4 | 3 | 1 | 2 |
+| case02 | Tidak | 4 | 3 | 0 | 3 |
+
+### Unit & Integration Test
+
+Hasil `pytest -v` di WSL2 Ubuntu dengan tool asli dan `test_data/`: **22 passed, 3 failed** (`test_report.py` 5/5 lulus). Ketiga kegagalan disebabkan environment dan dibahas di bagian [Challenges](#challenges-we-ran-into). Hasil ini dijalankan sebelum commit `d374060`, yang membungkus stub CLI di `test_detect.py` dengan wrapper.
+
+Benchmark Detect `--suite unseen-hard` di Fedora (mode fallback Python): **9/9 file** terpulihkan, termasuk image dengan boot sector rusak dan MBR offset 2048 (lihat [docs/HISTORY.md](docs/HISTORY.md)).
+
+---
+
+## Challenges We Ran Into
+
+| Tantangan | Yang Terjadi | Solusi / Status |
+| :--- | :--- | :--- |
+| **Tool dan OS anggota berbeda** | Sebagian anggota memakai WSL Ubuntu, sebagian Fedora tanpa `sudo`. Tidak semua orang punya `fls`, `icat`, atau `photorec`. | Setiap modul punya fallback Python (`pytsk3`, carver signature), plus `scripts/setup_fedora.sh` terpisah. |
+| **ext4 menolkan pointer blok saat `rm`** | `icat` menghasilkan file 0 byte untuk file terhapus di ext4. | Entri tetap dicatat, isi file dipulihkan lewat carving. |
+| **File sama ditemukan dua metode** | `deleted_doc.pdf` ditemukan `icat` dan PhotoRec sekaligus. | Report mengelompokkan per SHA-256 dan menampilkan kedua metodenya. |
+| **Distro WSL default `docker-desktop`** | `./setup.sh` gagal dengan *can't execute 'bash'*. | Jalankan `wsl -d Ubuntu` atau `wsl --set-default Ubuntu`. |
+| **`losetup -P` di WSL** | Device `loopXp1` tidak dibuat, jadi partisi di `test_mbr_fat32.img` tidak ter-format (`fsstat -o 2048` → *Cannot determine file system type*). | Usulan: loop device ber-offset `losetup -f --show -o $((2048*512)) --sizelimit $((129024*512))` di `create_test_images.sh`. |
+| **Path repo mengandung spasi** | Shebang stub `fls`/`icat` di `test_detect.py` tidak bisa dieksekusi. | Stub dibungkus wrapper (commit `d374060`), perlu verifikasi ulang. |
+| **PhotoRec asli vs carver Python** | Dengan PhotoRec asli, JPEG hasil carving di `test_run_detect_corrupted_filesystem_carving` beda SHA-256 dari sumbernya. | Assertion test perlu disesuaikan untuk PhotoRec asli. |
+| **CRLF vs LF Windows–WSL** | File yang tidak diubah tampak `modified` di `git status`. | Cek dengan `git diff --ignore-cr-at-eol --stat`, dan add file satu per satu (hindari `git add .`). |
+
+---
+
+## Accomplishments We're Proud Of
+
+- **Satu perintah, dari bukti sampai laporan.** `run_all.py` menjalankan seluruh 6 tahap dan menghasilkan `report.pdf` secara otomatis.
+- **Bukti tidak berubah satu byte pun.** Hash awal dan akhir image identik (`INTEGRITY OK`) di semua pipeline yang kami jalankan.
+- **100% file terhapus terpulihkan** pada `test_fat32.img` dengan hash yang cocok persis dengan kunci jawaban, tanpa file aktif yang salah terdeteksi.
+- **Chain of custody yang tidak bisa dimanipulasi diam-diam.** Setiap aksi, termasuk pembuatan laporan, terkait lewat hash dan bisa diverifikasi.
+- **Tetap jalan di kondisi sulit.** Carving tetap berhasil walaupun boot sector rusak, dan fallback Python membuat tool tetap berfungsi tanpa binary Sleuth Kit.
+- **Laporan yang bisa dipertanggungjawabkan.** Setiap temuan di `report.pdf` mencantumkan metode, inode, MD5/SHA-1/SHA-256, dan status keutuhannya.
+- **Kolaborasi yang terlacak.** Setiap modul dikerjakan oleh pemiliknya sendiri dan terlihat jelas di Git history serta folder `walktrough/`.
+
+---
+
+## What We Learned
+
+- **Menghapus file ≠ menghilangkan data.** Perilaku tiap sistem file berbeda: FAT32 mengganti huruf pertama nama dengan `_`, NTFS menandai entri `$MFT`, dan ext4 menolkan pointer blok sehingga harus di-carving.
+- **Metadata recovery dan carving saling melengkapi.** `icat` menjaga nama dan inode asli, sedangkan PhotoRec bisa menemukan file walaupun metadatanya sudah hilang.
+- **Integritas bukti harus dibuktikan, bukan diasumsikan.** Hashing sebelum dan sesudah, permission read-only, serta log berantai hash membuat setiap langkah bisa diaudit.
+- **Waktu harus diseragamkan ke UTC** sebelum timeline digabung, terutama untuk sistem file seperti FAT yang tidak menyimpan zona waktu.
+- **NSRL mempercepat triage.** Menyaring file yang sudah dikenal aman membuat investigator fokus pada file yang benar-benar relevan.
+- **Detail teknis kecil bisa berakibat besar:** offset sektor vs byte, spasi di path, CRLF vs LF, dan perbedaan perilaku WSL dengan Linux native.
+- **Kerja tim butuh kontrak yang jelas.** Format `manifest.json`, `hashes.csv`, dan `custody.jsonl` yang disepakati sejak awal membuat empat modul bisa dikerjakan paralel lalu disatukan tanpa konflik.
+
