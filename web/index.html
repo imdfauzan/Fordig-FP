@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>disktriage | Disk Image Triage &amp; Recovery</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%230f1114' stroke='%23e68a2e' stroke-width='4'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23e68a2e'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/config.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#triage">Lewati ke triage</a>
+<header>
+  <div class="wrap top">
+    <a href="#triage" class="brand" aria-label="disktriage">
+      <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3">
+        <path d="M33 18a15 15 0 1 0-15 15M28 18a10 10 0 1 0-10 10"/>
+        <circle cx="18" cy="18" r="3.8" fill="currentColor" stroke="none"/>
+        <path d="m33 26-10-4 3 10 2-4Z" fill="currentColor" stroke-width="1.5"/>
+      </svg>disktriage
+    </a>
+    <nav aria-label="Navigasi utama">
+      <a href="#triage">Triage</a><a href="#proses">Alur Proses</a>
+      <a href="#hasil">Hasil Analisis</a><a href="#riwayat">Riwayat Kasus</a>
+    </nav>
+    <div class="tools">
+      <button id="connection" title="Periksa koneksi API" aria-live="polite">Cek API</button>
+      <button class="icon" id="settings" aria-label="Pengaturan" title="Pengaturan"><i data-icon="gear"></i></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div id="notice" role="alert" hidden><span></span><button id="retry">Coba lagi</button></div>
+  <div class="hero">
+    <section id="triage" aria-labelledby="title">
+      <div id="intake">
+        <div class="row intakeTop">
+          <div class="eyebrow"><span></span> Digital Forensics</div>
+          <button id="openGuide" aria-haspopup="dialog"><i data-icon="book"></i>Panduan Akuisisi</button>
+        </div>
+        <h1 id="title">Disk Image Triage<br><em>&amp; Recovery</em></h1>
+        <p class="intro">Telusuri jejak aktivitas dan pulihkan file terhapus tanpa mengubah disk image asli.</p>
+        <form id="runForm">
+          <div class="modes" role="tablist" aria-label="Sumber disk image">
+            <button type="button" role="tab" aria-selected="true" aria-controls="upload"><i data-icon="upload"></i>Upload Disk Image</button>
+            <button type="button" role="tab" aria-selected="false" aria-controls="local"><i data-icon="server"></i>Image Lokal Server</button>
+          </div>
+          <div id="upload" role="tabpanel">
+            <label id="drop">
+              <input type="file" id="image" accept=".img,.dd,.raw,.e01" aria-label="Pilih disk image">
+              <i data-icon="fileup"></i>
+              <span><strong id="filename">Seret disk image atau <b>pilih file</b></strong>
+              <small id="formats">.img / .dd / .raw</small></span>
+            </label>
+          </div>
+          <div id="local" role="tabpanel" hidden>
+            <label>Image di test_data/
+              <select id="images"><option value="">Pilih image atau masukkan path</option></select>
+            </label>
+            <input id="localPath" placeholder="test_data/nama-file.img" aria-label="Path image lokal" autocomplete="off">
+          </div>
+          <details id="advanced">
+            <summary><i data-icon="sliders"></i> Opsi lanjutan <i data-icon="chevron"></i></summary>
+            <label>Case ID (opsional)<input id="caseId" maxlength="64" placeholder="Otomatis jika kosong"></label>
+            <label>Expected hash (opsional)<input id="expected" placeholder="MD5, SHA-1, atau SHA-256" spellcheck="false"></label>
+            <label>Daftar NSRL (opsional)<input type="file" id="nsrl" accept=".db,.sqlite,.txt,.csv"></label>
+            <label>Atau path NSRL di server<input id="nsrlPath" placeholder="test_data/nsrl.csv"></label>
+          </details>
+          <button class="primary" id="run" type="submit"><i data-icon="scan"></i>Mulai Triage<i data-icon="arrow"></i></button>
+        </form>
+      </div>
+      <div id="session" hidden>
+        <div class="row"><span class="eyebrow" id="caseMode">Kasus</span><button id="newCase"><i data-icon="plus"></i>Triage baru</button></div>
+        <h2 id="caseName"></h2>
+        <div id="live">
+          <p id="running" role="status"></p>
+          <ol id="log"></ol>
+        </div>
+        <div id="folder" hidden>
+          <div class="papers">
+            <div class="row"><h3>File Pulihan</h3><span id="fileCount"></span></div>
+            <div id="folderFiles"></div>
+          </div>
+          <div class="flap"><i data-icon="folder"></i> Daftar File Pulihan</div>
+        </div>
+        <div class="row" id="finish" hidden>
+          <button id="replay"><i data-icon="replay"></i>Putar Ulang Animasi</button>
+          <a class="primary" href="#hasil">Lihat hasil<i data-icon="down"></i></a>
+        </div>
+      </div>
+    </section>
+    <section id="proses" aria-label="Alur Proses">
+      <div class="stage brackets">
+        <div class="stageTop row">
+          <span class="label"><i data-icon="focus"></i>Alur Proses</span>
+          <button id="motion" aria-pressed="true" title="Matikan animasi">Animasi<span class="switch"></span></button>
+        </div>
+        <div id="machine">
+          <svg viewBox="0 0 680 478" id="drive" aria-label="Piringan harddisk dan lengan baca"></svg>
+          <div id="seal" class="stamp" hidden>Read-only · SHA-256 Terkunci</div>
+          <div id="flow" hidden></div>
+        </div>
+        <div class="stageBottom row">
+          <span id="stageText" role="status">Menunggu disk image</span>
+          <span class="label"><i data-icon="lock"></i>Read-only</span>
+        </div>
+      </div>
+    </section>
+  </div>
+  <ol id="rail" aria-label="Lima tahap proses">
+    <li><span>01</span>Collect + Protect</li>
+    <li><span>02</span>Extract</li>
+    <li><span>03</span>Detect</li>
+    <li><span>04</span>File Pulihan</li>
+    <li><span>05</span>Report</li>
+  </ol>
+  <section id="hasil" class="block">
+    <div class="row"><h2>Hasil Analisis</h2><span id="resultCase"></span></div>
+    <div id="checks" class="brackets" hidden></div>
+    <div class="tabs" role="tablist" aria-label="Hasil kasus">
+      <button role="tab" aria-selected="true" aria-controls="summary"><i data-icon="disk"></i>Ringkasan &amp; Partisi</button>
+      <button role="tab" aria-selected="false" aria-controls="files"><i data-icon="folder"></i>File Pulihan &amp; Sektor</button>
+      <button role="tab" aria-selected="false" aria-controls="timeline"><i data-icon="clock"></i>Timeline UTC &amp; Artefak</button>
+      <button role="tab" aria-selected="false" aria-controls="audit"><i data-icon="shield"></i>Custody, CLI &amp; Report</button>
+      <button role="tab" aria-selected="false" aria-controls="hex"><i data-icon="hex"></i>Hex Inspector</button>
+    </div>
+    <div id="empty" class="empty" role="status">Pilih disk image atau buka kasus dari riwayat untuk melihat hasil.</div>
+    <div id="work" hidden>
+      <div id="summary" role="tabpanel">
+        <h3>Disk image dan partisi</h3>
+        <div class="evidence">
+          <div id="evidenceTree" role="group" aria-label="Disk image dan partisi"></div>
+          <div id="properties"></div>
+        </div>
+        <section id="integrityProof"></section>
+        <div id="recoverySummary"></div>
+      </div>
+      <div id="files" role="tabpanel" hidden>
+        <div class="filters">
+          <label>Klasifikasi NSRL<select id="classify"><option value="all">Semua file</option><option value="evidence">Barang bukti</option><option value="known_good">Known-good</option></select></label>
+          <label>Cari file<input type="search" id="fileSearch" placeholder="Nama, SHA-256, sektor, offset"></label>
+        </div>
+        <div id="recovered"></div>
+      </div>
+      <div id="timeline" role="tabpanel" hidden>
+        <div id="artifactCounts"></div>
+        <div id="timelineTools" class="row"></div>
+        <div id="histogram"></div>
+        <div class="filters">
+          <label>Artefak<select id="artifact"><option value="timeline">Timeline UTC</option><option value="browser_history">Riwayat browser</option><option value="recent_files">File terbaru</option></select></label>
+          <label>Cari aktivitas<input type="search" id="search" placeholder="Path, URL, atau waktu UTC"></label>
+          <label class="inline"><input type="checkbox" id="deleted">Hanya yang terhapus</label>
+        </div>
+        <div id="activities"></div>
+      </div>
+      <div id="audit" role="tabpanel" hidden></div>
+      <div id="hex" role="tabpanel" hidden>
+        <div class="row"><h3>Hex Inspector</h3><span class="label"><i data-icon="lock"></i>Read-only</span></div>
+        <form id="hexForm">
+          <label>Offset (0x... atau desimal)<input id="hexOffset" value="0x00000000" required spellcheck="false" autocomplete="off"></label>
+          <button class="primary">Loncat</button>
+          <label>Panjang baca<select id="hexLength">
+            <option value="256">256 B</option><option selected value="512">512 B</option><option value="1024">1024 B</option>
+          </select></label>
+          <button type="button" id="hexPrev">Sebelumnya</button>
+          <button type="button" id="hexNext">Berikutnya</button>
+        </form>
+        <div id="hexStatus" role="status"></div>
+        <div id="hexTable"></div>
+      </div>
+    </div>
+  </section>
+  <section id="riwayat" class="block">
+    <div class="row"><h2>Riwayat Kasus</h2><button id="refresh"><i data-icon="replay"></i>Perbarui</button></div>
+    <div id="history" aria-live="polite">Memuat riwayat kasus...</div>
+  </section>
+</main>
+<footer><div class="wrap row"><strong>disktriage</strong><span>Kelompok 4 · Digital Forensics ET234712 · ITS</span></div></footer>
+
+<dialog id="prefs" aria-labelledby="settingsTitle">
+  <div class="row"><h2 id="settingsTitle">Pengaturan</h2><button class="icon close" aria-label="Tutup pengaturan"><i data-icon="x"></i></button></div>
+  <section id="presentationSettings">
+    <h3>Mode Presentasi</h3>
+    <p>Ikuti sorotan dan panah untuk menjelaskan lima modul secara bergantian dengan empat penyaji.</p>
+    <button id="togglePresentation" class="primary" aria-pressed="false">Mulai Mode Presentasi</button>
+    <div id="roleLinks"></div>
+  </section>
+  <h3>Engine Server</h3>
+  <div id="engines"></div>
+</dialog>
+<aside id="presentation" aria-label="Mode Presentasi" hidden>
+  <div id="spotlight" aria-hidden="true"></div>
+  <svg width="100%" height="100%" aria-hidden="true">
+    <defs>
+      <marker id="arrowHead" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0 0L10 5L0 10Z" fill="currentColor"/>
+      </marker>
+    </defs>
+    <line id="pointerLine" stroke="currentColor" stroke-width="2.5" marker-end="url(#arrowHead)"/>
+  </svg>
+  <div id="stepCard" tabindex="-1">
+    <div aria-live="polite" aria-atomic="true">
+      <div class="row"><span id="stepRole" class="label"></span><span id="stepNumber"></span></div>
+      <h3 id="stepTitle"></h3>
+      <p id="stepText"></p>
+    </div>
+    <div class="row">
+      <div id="stepRoles" role="group" aria-label="Pilih penyaji"></div>
+      <button id="stopStep" aria-keyshortcuts="Escape">Tutup (Esc)</button>
+    </div>
+    <div class="stepControls">
+      <button id="previousStep" aria-keyshortcuts="ArrowLeft">Sebelumnya</button>
+      <button id="nextStep" class="primary" aria-keyshortcuts="ArrowRight">Lanjut</button>
+    </div>
+  </div>
+</aside>
+<dialog id="collectGuide" aria-labelledby="guideTitle">
+  <div class="row"><h2 id="guideTitle">Panduan Akuisisi</h2><button class="icon close" aria-label="Tutup panduan"><i data-icon="x"></i></button></div>
+  <p class="caution"><strong>Jaga sumber tetap read-only.</strong> Gunakan write blocker. Periksa identitas disk dan simpan image dengan nama baru di disk lain yang cukup ruang.</p>
+  <div class="guideTabs" role="tablist" aria-label="Sistem operasi">
+    <button role="tab" aria-controls="linuxGuide">Linux (dd)</button>
+    <button role="tab" aria-controls="windowsGuide">Windows (FTK Imager)</button>
+    <button role="tab" aria-controls="macGuide">macOS (dd)</button>
+  </div>
+  <div id="linuxGuide" role="tabpanel">
+    <p>Identifikasi disk sumber berdasarkan model, ukuran, dan nomor seri.</p>
+    <code>lsblk -o NAME,SIZE,MODEL,SERIAL,MOUNTPOINTS</code>
+    <p>Ganti <code>sdX</code> dengan disk sumber yang tidak terpasang. Pastikan direktori tujuan di disk lain sudah ada.</p>
+    <code>sudo dd if=/dev/sdX of="$HOME/triage/disk.dd" bs=4M status=progress conv=excl</code>
+    <p>Setelah penyalinan selesai, catat SHA-256 untuk kolom Expected hash.</p>
+    <code>sha256sum "$HOME/triage/disk.dd"</code>
+  </div>
+  <div id="windowsGuide" role="tabpanel" hidden>
+    <ol>
+      <li>Buka FTK Imager sebagai administrator. Pilih File &gt; Create Disk Image &gt; Physical Drive.</li>
+      <li>Cocokkan model dan ukuran disk sumber, lalu pilih Finish.</li>
+      <li>Pilih Add &gt; Raw (dd). Isi informasi kasus dan pilih folder tujuan di disk lain.</li>
+      <li>Centang Verify images after they are created, lalu pilih Start. Simpan hasil verifikasi bersama catatan akuisisi.</li>
+    </ol>
+  </div>
+  <div id="macGuide" role="tabpanel" hidden>
+    <p>Identifikasi disk eksternal. Ganti <code>N</code> dengan nomor disk sumber pada kedua perintah berikutnya.</p>
+    <code>diskutil list external</code>
+    <code>diskutil unmountDisk /dev/diskN</code>
+    <p>Setelah semua volume sumber dilepas, buat image di direktori tujuan pada disk lain.</p>
+    <code>sudo dd if=/dev/rdiskN of="$HOME/triage/disk.dd" bs=1m</code>
+    <p>Hitung dan catat SHA-256 setelah penyalinan selesai.</p>
+    <code>shasum -a 256 "$HOME/triage/disk.dd"</code>
+  </div>
+</dialog>
+<dialog id="sheet" aria-labelledby="sheetTitle">
+  <div class="row"><span class="label" id="sheetType"></span><button class="icon close" aria-label="Tutup detail"><i data-icon="x"></i></button></div>
+  <h2 id="sheetTitle"></h2>
+  <div id="metadata"></div>
+  <div id="preview" aria-live="polite"></div>
+</dialog>
+</body>
+</html>

@@ -20,11 +20,15 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from disktriage.collect import EvidenceContext
 from disktriage.detect import (
+    _metadata_sector_info,
+    _photorec_sectors,
+    _python_signature_carve,
     _safe_rel_path,
     inspect_file_health,
     parse_fls_deleted,
@@ -34,7 +38,7 @@ from disktriage.protect import CustodyLog, hash_directory, verify_chain
 from run_all import run_pipeline
 
 try:
-    import pytsk3  # noqa: F401
+    import pytsk3
     HAS_PYTSK3 = True
 except ImportError:
     HAS_PYTSK3 = False
@@ -47,13 +51,16 @@ def _sha256(data: bytes) -> str:
 
 
 def _make_sample_jpeg(tag: bytes = b"TEST_JPEG_DATA") -> bytes:
+    # JPEG abu-abu 1x1. Simpan tag di segmen COM agar bitstream Huffman tetap valid.
+    comment = tag * 64
     return (
         b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
         b"\xff\xdb\x00C\x00" + b"\x10" * 64 +
+        b"\xff\xfe" + (len(comment) + 2).to_bytes(2, "big") + comment +
         b"\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00"
-        b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00\xd2\xcf\x20"
-        + tag * 64 +
-        b"\xff\xd9"
+        b"\xff\xc4\x00\x14\x00\x01" + b"\x00" * 16 +
+        b"\xff\xc4\x00\x14\x10\x01" + b"\x00" * 16 +
+        b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00\x3f\xff\xd9"
     )
 
 
@@ -213,6 +220,12 @@ def test_run_detect_fat32_end_to_end(fat32_deleted_image: tuple[Path, dict[str, 
     assert expected["report.pdf"] in recovered_shas
     # File aktif tidak boleh ikut ter-carve sebagai bukti terhapus
     assert expected["active"] not in recovered_shas
+    for item in summary["recovered_files"]:
+        if item["source_method"] in ("icat", "pytsk3_deleted"):
+            info = item["sector_info"]
+            assert info["source"] == "pytsk3_data_run"
+            offset = info["byte_offset"]
+            assert _sha256(before[offset:offset + item["size"]]) == item["sha256"]
 
     # Semua file di recovered/ sudah tercatat di custody (0 file belum terdaftar)
     unregistered = hash_directory(custody, res["recovered_dir"])
@@ -221,6 +234,70 @@ def test_run_detect_fat32_end_to_end(fat32_deleted_image: tuple[Path, dict[str, 
     # Integritas evidence & rantai custody wajib utuh 100%
     assert img.read_bytes() == before
     assert verify_chain(custody.path).valid
+
+
+def test_photorec_sector_info(tmp_path: Path) -> None:
+    folder = tmp_path / "recup.1"
+    folder.mkdir()
+    report = folder / "report.xml"
+    report.write_text("""
+        <dfxml xmlns="urn:dfxml">
+          <fileobject><filename>f0002053.jpg</filename><byte_runs>
+            <byte_run img_offset="1051136" len="3072"/>
+          </byte_runs></fileobject>
+          <fileobject><filename>bad.pdf</filename><byte_run len="12"/></fileobject>
+        </dfxml>
+    """, encoding="utf-8")
+    assert _photorec_sectors(tmp_path) == {folder / "f0002053.jpg": {
+        "byte_offset": 1051136, "start_sector": 2053, "end_sector": 2058,
+        "sector_count": 6, "sector_size": 512, "source": "photorec_report_xml",
+        "display": "Sector 2053-2058 (offset 1,051,136)",
+    }}
+    report.write_text("<dfxml>", encoding="utf-8")
+    assert _photorec_sectors(tmp_path) == {}
+
+
+def test_python_carver_sector_info(tmp_path: Path) -> None:
+    jpg = _make_sample_jpeg()
+    img = tmp_path / "unaligned.img"
+    before = bytes(511) + jpg + bytes(512)
+    img.write_bytes(before)
+    sectors = {}
+    (path,) = _python_signature_carve(str(img), tmp_path / "carved", sectors)
+    assert path.read_bytes() == jpg
+    assert img.read_bytes() == before
+    assert sectors[path] == {
+        "byte_offset": 511, "start_sector": 0, "end_sector": 3,
+        "sector_count": 4, "sector_size": 512, "source": "python_carver_offset",
+        "display": "Sector 0-3 (offset 511)",
+    }
+
+
+@pytest.mark.skipif(not HAS_PYTSK3, reason="butuh pytsk3")
+def test_metadata_sector_info() -> None:
+    class Attribute(list):
+        info = SimpleNamespace(type=pytsk3.TSK_FS_ATTR_TYPE_NTFS_DATA, id=3, flags=0, name=None)
+
+    attr = Attribute([SimpleNamespace(addr=5, len=1, flags=0)])
+    fs = SimpleNamespace(open_meta=lambda inode: [attr] if inode == 42 else [])
+    part = {"start_sector": 2048, "sector_size": 512, "block_size": 4096}
+    assert _metadata_sector_info(fs, part, "42-128-3", 513) == {
+        "byte_offset": 1069056, "start_sector": 2088, "end_sector": 2089,
+        "sector_count": 2, "sector_size": 512, "source": "pytsk3_data_run",
+        "display": "Sector 2088-2089 (offset 1,069,056)",
+    }
+    attr.append(SimpleNamespace(addr=10, len=1, flags=0))
+    fragmented = _metadata_sector_info(fs, part, "42", 4097)
+    assert fragmented["start_sector"] is fragmented["end_sector"] is None
+    assert fragmented["sector_count"] == 9
+    assert fragmented["display"] == "2 extents: 2088-2095, 2128-2128"
+    attr.clear()
+    assert _metadata_sector_info(fs, part, "42", 1)["source"] == "unavailable"
+    attr.info.flags = pytsk3.TSK_FS_ATTR_RES
+    resident = _metadata_sector_info(fs, part, "42", 1)
+    assert resident["source"] == "ntfs_mft_resident"
+    assert resident["display"] == "NTFS $MFT Resident (inode 42)"
+    assert resident["byte_offset"] is None
 
 
 def test_run_detect_corrupted_filesystem_carving(tmp_path: Path) -> None:
@@ -255,6 +332,8 @@ def test_run_detect_corrupted_filesystem_carving(tmp_path: Path) -> None:
     summary = json.loads(Path(res["summary_json"]).read_text(encoding="utf-8"))
     recovered_shas = {item["sha256"] for item in summary["recovered_files"]}
     assert _sha256(jpg) in recovered_shas
+    jpeg_item = next(i for i in summary["recovered_files"] if i["sha256"] == _sha256(jpg))
+    assert jpeg_item["sector_info"]["byte_offset"] == 4096
     assert _sha256(pdf) in recovered_shas
     assert _sha256(png) in recovered_shas
     assert _sha256(zdata) in recovered_shas
@@ -359,6 +438,7 @@ def test_cli_branches_fls_icat_and_photorec(tmp_path: Path, monkeypatch: pytest.
     assert summary["counts"]["recovered_carved"] == 1
     assert summary["counts"]["reallocated_skipped"] == 1
     assert summary["counts"]["zero_byte_metadata_skipped"] == 1
+    assert all(i["sector_info"]["source"] == "unavailable" for i in summary["recovered_files"])
     assert verify_chain(custody.path).valid
     custody_text = (tmp_path / "custody.jsonl").read_text(encoding="utf-8")
     assert '"source_method": "icat"' in custody_text
