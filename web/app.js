@@ -4,6 +4,8 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const icons = {
+  book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+  hex:'M8 4H4v16h4M16 4h4v16h-4M8 9h8M8 15h8M10 7v10M14 7v10',
   gear:'M10 3h4l.6 2.2 2 .9 2-1.1 2.5 3.6-1.7 1.7v3.4l1.7 1.7-2.5 3.6-2-1.1-2 .9L14 21h-4l-.6-2.2-2-.9-2 1.1-2.5-3.6 1.7-1.7v-3.4L2.9 8.6 5.4 5l2 1.1 2-.9z M15.4 12a3.4 3.4 0 1 1-6.8 0 3.4 3.4 0 1 1 6.8 0',
   disk:'M5 4h14l3 11v5H2v-5z M2 14h20M6 17h.1M10 17h.1',
   lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
@@ -20,7 +22,10 @@ const icons = {
   shield:'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 12l3 3 5-6'
 };
 for (const i of $$('i[data-icon]')) {
-  i.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[i.dataset.icon] || ''}"/></svg>`;
+  const icon=svg('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.7,
+    'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true});
+  icon.append(svg('path',{d:icons[i.dataset.icon]}));
+  i.append(icon);
 }
 
 // The drive is drawn in its own plane. The sector overlay stays fixed as the spindle turns.
@@ -38,7 +43,7 @@ function drawDrive() {
     const v = Math.round(34 + 16*Math.cos(t*2) + shine*214 + Math.sin(t*14)*6);
     return `<path d="M158 159L${polar(137,t)} ${polar(137,t+.014)}Z" fill="rgb(${v} ${v+5} ${v+12})"/>`;
   });
-  drive.innerHTML = `<defs>
+  const artwork = `<svg xmlns="http://www.w3.org/2000/svg"><defs>
     ${gradient('steel','454b54 e8ebef 747d87 252930 a8b1bb f5f6f6 646d76 181a21 9097a4',26)}
     ${gradient('edge','16191f 858c93 282a2f 101217 414751 979fa8 32363c 191b1f',-24)}
     ${gradient('black','0a0c0e 31353a 141517 090a0c 25292f',30)}
@@ -135,7 +140,9 @@ function drawDrive() {
     <path d="M43 80h86l78 113"/><path d="M652 66h-81l-95 103"/><path d="M631 401h-79l-94-67"/>
     <g stroke="#101114" fill="#e68a2e"><circle cx="207" cy="193" r="4"/><circle cx="476" cy="169" r="4"/><circle cx="458" cy="334" r="4"/></g>
     <g stroke="none" fill="#adb5c2"><text x="43" y="70">PLATTER</text><text x="652" y="56" text-anchor="end">ACTUATOR</text><text x="631" y="391" text-anchor="end">SATA</text></g>
-  </g>`;
+  </g></svg>`;
+  const drawing=new DOMParser().parseFromString(artwork,'image/svg+xml').documentElement;
+  drive.replaceChildren(...drawing.children);
 }
 drawDrive();
 
@@ -165,7 +172,15 @@ for (const list of $$('[role="tablist"]')) {
   const tabs=[...list.children];
   selectTab(tabs[0]);
   tabs.forEach((t,i)=>{
-    t.onclick=()=>selectTab(t);
+    t.onclick=()=>{
+      selectTab(t);
+      if(step>=0 && result && !busy && list.matches('.tabs')){
+        const tab=t.getAttribute('aria-controls');
+        if(tab==='hex')positionStep(true);
+        else if(steps[step].tab!==tab)showStep(steps.findIndex(item=>item.tab===tab));
+      }
+      if(t.getAttribute('aria-controls')==='hex' && result && !hexPage)readHex(0);
+    };
     t.onkeydown=e=>{
       const index={ArrowLeft:i-1, ArrowRight:i+1, Home:0, End:tabs.length-1}[e.key];
       if(index==null)return;
@@ -197,17 +212,21 @@ $('#motion').onclick=()=>{
 motionQuery.addEventListener('change',setMotion);
 setMotion();
 
-let base=sessionStorage.apiBase ?? window.DISKTRIAGE_CONFIG.API_BASE_URL;
+const configuredBase=window.DISKTRIAGE_CONFIG.API_BASE_URL.replace(/\/$/,'');
+let base=sessionStorage.apiBase ?? configuredBase;
 let token=sessionStorage.apiToken || '';
 let health, result, files=[], current='', busy=false, online=false;
 let chosen=null, connectionId=0;
 const sizes=n=>n>=1048576?(n/1048576).toLocaleString('id-ID',{maximumFractionDigits:2})+' MB':n.toLocaleString('id-ID')+' B';
 const urlCase=id=>'/api/cases/'+encodeURIComponent(id);
+const rawOnly='Hex Inspector hanya tersedia untuk raw image (.dd, .img, .raw). Offset kontainer E01 berbeda dari offset sektor pada disk.';
 const failureMessages={
   401:'API memerlukan token yang valid. Periksa Pengaturan.',
   403:'Origin halaman ini belum diizinkan oleh server.',
   404:'Data tidak ditemukan di server.',
   413:'Ukuran unggahan melebihi batas API.',
+  415:rawOnly,
+  416:'Offset berada di luar ukuran disk image.',
   422:'Format input belum sesuai. Periksa kembali pilihan file.'
 };
 async function request(path,options={},binary=false) {
@@ -215,7 +234,7 @@ async function request(path,options={},binary=false) {
   try {
     response=await fetch(base+path,{redirect:'error',cache:'no-store',
       headers:token?{Authorization:'Bearer '+token}:{},
-      signal:AbortSignal.timeout(options.body||binary?180000:30000),...options});
+      signal:AbortSignal.timeout(options.method==='POST'||binary?180000:30000),...options});
   } catch {
     apiState(false);
     throw new Error('Server tidak merespons. Periksa URL API, CORS, dan koneksi ke WSL.');
@@ -224,7 +243,9 @@ async function request(path,options={},binary=false) {
     const body=await response.json().catch(()=>({}));
     const detail=typeof body.detail==='string'?body.detail:'';
     if(response.status===409 && options.body)throw new Error('Case ID sudah terpakai. Pilih ID lain atau kosongkan untuk membuat ID otomatis.');
-    throw new Error(failureMessages[response.status] || detail || 'Kesalahan API '+response.status);
+    const error=new Error(failureMessages[response.status] || detail || 'Kesalahan API '+response.status);
+    error.status=response.status;
+    throw error;
   }
   if(binary)return response;
   if(!response.headers.get('Content-Type')?.includes('application/json'))throw new Error('Periksa API Base URL di Pengaturan.');
@@ -310,12 +331,17 @@ async function connect() {
 $('#connection').onclick=connect;
 $('#refresh').onclick=historyList;
 $('#settings').onclick=()=>{
+  $('#remoteSettings').open=location.hostname.endsWith('.vercel.app') && !configuredBase;
   $('#api').value=base;
   $('#token').value=token;
   setText('#configError','');
   $('#prefs').showModal();
 };
 for(const b of $$('.close'))b.onclick=()=>b.closest('dialog').close();
+$('#openGuide').onclick=()=>$('#collectGuide').showModal();
+for(const code of $$('#collectGuide [role=tabpanel] > code')){
+  code.replaceWith(commandBlock(code.textContent));
+}
 $('#configure').onsubmit=e=>{
   e.preventDefault();
   let next=$('#api').value.trim();
@@ -383,13 +409,14 @@ function newPayload() {
 
 
 const stageNames={collect:'Collect',extract:'Extract',detect:'Detect',protect:'Protect',verify:'Verify',report:'Report',done:'Selesai'};
-const actNames=['','Collect + Protect','Extract','Detect','Dossier','Report'];
+const actNames=['','Collect + Protect','Extract','Detect','File Pulihan','Report'];
 let visual=0, animation, version=0, queued=0;
 const still=()=>document.documentElement.classList.contains('still');
 function setBusy(value) {
   busy=value;
   $('#history').inert=value;
   for(const id of ['run','settings','newCase','replay','refresh','connection'])$('#'+id).disabled=value;
+  if(step>=0)showStep(step);
 }
 function resetCase() {
   version++;
@@ -404,12 +431,18 @@ function resetCase() {
   for(const li of $$('#rail li')){ li.removeAttribute('aria-current'); li.className=''; }
   for(const id of ['session','folder','seal','flow','checks','finish','work'])show('#'+id,false);
   for(const id of ['intake','live','empty'])show('#'+id);
-  for(const id of ['resultCase','running','log','fileSearch','search','recovered','folderFiles','audit','summary','activities']){
+  for(const id of ['resultCase','running','log','fileSearch','search','recovered','folderFiles','audit','activities',
+    'evidenceTree','properties','integrityProof','recoverySummary','artifactCounts','timelineTools','histogram','hexStatus','hexTable']){
     const el=$('#'+id);
     if(el.tagName==='INPUT')el.value='';
     else el.replaceChildren();
   }
   $('#deleted').checked=false;
+  range=null;
+  hexPage=null;
+  hexRequest++;
+  $('#hexForm').reset();
+  show('#hexForm');
   $('#artifact').selectedIndex=$('#classify').selectedIndex=0;
   selectTab($('.tabs button'));
   setText('#stageText','Menunggu disk image');
@@ -606,11 +639,11 @@ $('#replay').onclick=async()=>{
 };
 
 
-const svg=(tag,attrs)=>{
+function svg(tag,attrs){
   const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
   for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);
   return n;
-};
+}
 function extent(r,start,end,total) {
   if(!(total>0 && start>=0 && end>start && end<=total))return '';
   const a=2*Math.PI*start/total-Math.PI/2;
@@ -727,24 +760,260 @@ function meta(entries) {
   }
   return dl;
 }
+function copyButton(value,label) {
+  const button=action('Salin',async()=>{
+    try {
+      await navigator.clipboard.writeText(value);
+      button.textContent='Tersalin';
+    } catch {
+      const selection=window.getSelection();
+      selection.selectAllChildren(button.previousElementSibling);
+      button.textContent='Salin manual';
+    }
+    setTimeout(()=>button.textContent='Salin',1800);
+  },'copy');
+  button.title='Salin '+label;
+  button.setAttribute('aria-live','polite');
+  return button;
+}
+function commandBlock(value) {
+  const block=node('div',null,'command');
+  block.append(node('code',value),copyButton(value,'perintah'));
+  return block;
+}
+function artifactDownload(file) {
+  const verify=file==='verify_report.txt';
+  const path=verify?'verify-report.txt':'export/'+file.split('.')[0];
+  const button=action('Unduh '+file,async()=>{
+    const key=version;
+    button.disabled=true;
+    try {
+      const response=await request(urlCase(current)+'/'+path,{},true);
+      const blob=await response.blob();
+      if(key!==version)return;
+      saveBlob(blob,current+'-'+(verify?path:file));
+    } catch(err) {
+      if(key===version)notice(err,()=>button.click());
+    } finally {
+      button.disabled=false;
+    }
+  });
+  return button;
+}
+function hexLabel(n){return '0x'+n.toString(16).toUpperCase().padStart(8,'0');}
+function isE01(){return /\.e01$/i.test(result.manifest.image_path);}
+function hexAction(label,offset) {
+  const button=action(label,()=>{
+    if(sheet.open)sheet.close();
+    if(step>=0 && !steps[step].tab)showStep(6);
+    const tab=$('[aria-controls="hex"]');
+    selectTab(tab);
+    tab.focus({preventScroll:true});
+    if(step<0)$('.tabs').scrollIntoView({block:'start'});
+    readHex(offset);
+  });
+  if(isE01() || !Number.isSafeInteger(offset) || offset<0){
+    button.disabled=true;
+    button.title=isE01()?rawOnly:'Offset tidak tersedia.';
+  }
+  return button;
+}
+function evidenceTree(m) {
+  const tree=$('#evidenceTree'), details=$('#properties');
+  const name=m.image_path.split(/[\\/]/).pop();
+  const sectorSize=m.partitions.find(p=>p.sector_size>0)?.sector_size || 512;
+  const filesystems=[...new Set(m.partitions.map(p=>p.fstype).filter(Boolean))];
+  function item(part) {
+    const label=part?'p'+part.index:'Disk Image';
+    const offset=part?part.offset_bytes:0;
+    const button=action('',()=>{
+      for(const b of tree.children)b.setAttribute('aria-pressed',b===button);
+      const title=node('div',null,'row');
+      title.append(node('strong',label),hexAction('Lihat di Hex',offset));
+      const whole=!part || (part.desc==='no partition table'&&offset===0&&!isE01());
+      const size=whole?m.image_size:part.length_bytes;
+      const count=whole&&!isE01()?Math.ceil(size/sectorSize):part?.length_sectors;
+      const description=part?.desc==='no partition table'?'Tanpa tabel partisi':part?.desc;
+      const info=[
+        ['Nama File',name],['Ukuran',size==null?null:size.toLocaleString('id-ID')+' B'],
+        ['Deskripsi',part?description:isE01()?'Kontainer E01':'Raw image'],
+        ['Filesystem',(part?part.fstype:filesystems.join(', '))||'Tidak dikenali'],
+        ['Start LBA',part?part.start_sector:0],['Jumlah Sektor',count],
+        ['Offset Byte',offset==null?null:offset+' B · '+hexLabel(offset)],
+        ['Ukuran Sektor',(part?.sector_size||sectorSize)+' B']
+      ];
+      if(part)info.push(['Block Size',part.block_size?part.block_size+' B':null]);
+      else info.push(['Dibuat (UTC)',utcText(Date.parse(m.created_at_utc))]);
+      details.replaceChildren(title,meta(info));
+      if(isE01())details.append(node('small',rawOnly));
+    });
+    button.append(node('strong',label),node('span',part?part.fstype||part.desc||'Tidak dikenali':name));
+    tree.append(button);
+  }
+  tree.replaceChildren();
+  item(null);
+  m.partitions.forEach(item);
+  tree.firstChild.click();
+}
+function hashRow(label,value) {
+  const row=node('div',null,'hashRow');
+  row.append(node('span',label),node('code',value||'Tidak tersedia'));
+  if(value)row.append(copyButton(value,label));
+  return row;
+}
+function integrityProof(m,integrity) {
+  const panel=$('#integrityProof'), check=m.expected_hash_check;
+  const header=node('div',null,'row');
+  header.append(node('h3','Bukti Integritas'),node('span',integrity?.status||'Belum diperiksa',
+    integrity?.ok?'label ok':'label bad'));
+  panel.replaceChildren(header);
+  if(check){
+    const expected=hashRow('Expected Hash (Opsional) · '+algorithmName(check.algorithm),check.expected);
+    expected.firstChild.append(node('small',check.match?'Cocok':'Tidak cocok',check.match?'ok':'bad'));
+    panel.append(expected);
+  }else{
+    const note=node('p','Expected Hash (Opsional) tidak diisi. ');
+    if(!isE01())note.append('Raw image (.dd, .img, .raw) tidak menyimpan hash akuisisi di dalam file. ');
+    note.append('Perbandingan SHA-256 awal dan akhir memeriksa apakah isi image berubah selama analisis.');
+    panel.append(note);
+  }
+  const hashes=m.initial_hashes;
+  const actions=node('div',null,'actions');
+  const live=node('div');
+  live.id='liveProof';
+  live.setAttribute('role','status');
+  const verify=action('Re-Verify Sekarang',async()=>{
+    verify.disabled=true;
+    live.replaceChildren(node('p','Menghitung ulang hash bukti...'));
+    try {
+      const data=await request(urlCase(current)+'/reverify',{method:'POST'});
+      const checked=node('div',null,'actions');
+      checked.append(node('time','Verifikasi ulang · '+utcText(Date.parse(data.checked_at_utc))+' UTC'),
+        node('strong',data.status,data.matches_initial?'ok':'bad'),
+        node('span',data.chain_message,data.chain_ok?'ok':'bad'));
+      live.replaceChildren(checked);
+      for(const [algorithm,value] of Object.entries(data.reverified_hashes)){
+        live.append(hashRow(algorithmName(algorithm)+' verifikasi ulang',value));
+      }
+    } catch(err) {
+      live.replaceChildren(node('p',err.message,'bad'));
+    } finally {
+      verify.disabled=false;
+      if(step===2 && live.isConnected)positionStep(true);
+    }
+  },'primary');
+  actions.append(verify,artifactDownload('verify_report.txt'));
+  const comparison=node('div');
+  comparison.id='shaComparison';
+  comparison.append(hashRow('SHA-256 Awal (Collect)',hashes.sha256),
+    hashRow('SHA-256 Akhir (Protect)',integrity?.final_sha256),actions);
+  panel.append(hashRow('MD5 Awal (Collect)',hashes.md5),hashRow('SHA-1 Awal (Collect)',hashes.sha1),
+    comparison,live);
+}
+
 function matches(row,value) {
   return Object.values(row).some(x=>String(x??'').toLowerCase().includes(value.toLowerCase()));
 }
 function recovered(){
   if(!result)return;
   const filter=$('#classify').value;
-  const list=files.filter(f=>(filter==='all'||f.classification===filter)&&matches({...f,sector:sector(f)},$('#fileSearch').value));
-  table($('#recovered'),['Nama file','Klasifikasi','Metode','Inode','Sektor','Ukuran','Keutuhan'],list,f=>{
+  const offsetHex=f=>f.sector_info?.byte_offset==null?'':hexLabel(f.sector_info.byte_offset);
+  const list=files.filter(f=>(filter==='all'||f.classification===filter)&&
+    matches({...f,sector:sector(f),offset:offsetHex(f)},$('#fileSearch').value));
+  table($('#recovered'),['Nama file','Aksi','Sektor / Offset Hex','Klasifikasi','Metode','Inode','Ukuran','Keutuhan'],list,f=>{
     const btn=node('button',f.name);
     linkFile(btn,f);
-    return [btn,kind(f),f.source_method,f.source_inode,sector(f),sizes(f.size),f.health?.status];
+    const links=node('div',null,'fileActions'), position=node('div',sector(f));
+    links.append(action('Detail',()=>openFile(f)));
+    if(f.sector_info?.byte_offset!=null){
+      links.append(hexAction('Hex',f.sector_info.byte_offset));
+      position.append(node('code',offsetHex(f)));
+    }
+    return [btn,links,position,kind(f),f.source_method,f.source_inode,sizes(f.size),f.health?.status];
   });
+}
+let range=null;
+const deleted=row=>['1','true'].includes(String(row.deleted).toLowerCase());
+const algorithmName=s=>s.toUpperCase().replace(/^SHA(?=\d)/,'SHA-');
+const utcText=ms=>Number.isFinite(ms)?new Date(ms).toISOString().replace('T',' ').replace(/(\.000)?Z$/,''):'-';
+function timelineOverview(){
+  const rows=result.timeline;
+  $('#artifactCounts').replaceChildren(meta([
+    ['Timeline UTC',rows.length],['Entri Terhapus',rows.filter(deleted).length],
+    ['Riwayat Browser',result.browser_history.length],['File Terbaru',result.recent_files.length]
+  ]));
+  const chart=$('#histogram'), tools=$('#timelineTools');
+  const save=artifactDownload('timeline.csv');
+  save.disabled=!rows.length&&!result.custody.actions.extract_done;
+  if(save.disabled)save.title='Kasus ini tidak memiliki timeline.csv.';
+  tools.replaceChildren(node('h3','Aktivitas UTC'),save);
+  let min=Infinity, max=-Infinity;
+  const times=[];
+  for(const row of rows){
+    const t=Date.parse(row.timestamp_utc);
+    if(!Number.isFinite(t))continue;
+    times.push(t);
+    min=Math.min(min,t);
+    max=Math.max(max,t);
+  }
+  if(min>=max){
+    chart.replaceChildren(node('p',times.length?'Semua entri memiliki waktu yang sama.':'Belum ada aktivitas dengan waktu UTC.'));
+    return;
+  }
+  const count=Math.min(16,times.length,max-min+1);
+  const width=Math.ceil((max-min+1)/count);
+  const buckets=Array.from({length:Math.ceil((max-min+1)/width)},(_,i)=>({
+    from:min+i*width,to:Math.min(max,min+(i+1)*width-1),total:0
+  }));
+  for(const t of times)buckets[Math.floor((t-min)/width)].total++;
+  const peak=Math.max(...buckets.map(b=>b.total));
+  const bars=node('div',null,'bars'), axis=node('div',null,'row axis');
+  const hint='Pilih batang untuk menyaring timeline.';
+  const description=node('span',hint);
+  description.setAttribute('role','status');
+  const reset=action('Reset rentang',()=>select(null));
+  function select(bucket){
+    range=bucket;
+    reset.disabled=!range;
+    description.textContent=bucket?bucket.label:hint;
+    for(const [i,bar] of [...bars.children].entries()){
+      bar.setAttribute('aria-pressed',buckets[i]===range);
+    }
+    activities();
+  }
+  for(const bucket of buckets){
+    bucket.label=utcText(bucket.from)+' sampai '+utcText(bucket.to)+' UTC · '+bucket.total+' entri';
+    const bar=action('',()=>select(bucket));
+    bar.title=bucket.label;
+    bar.setAttribute('aria-label',bucket.label);
+    bar.disabled=!bucket.total;
+    const fill=node('span');
+    if(bucket.total)fill.append(node('small',bucket.total.toLocaleString('id-ID')));
+    fill.style.height=100*bucket.total/peak+'%';
+    bar.append(fill);
+    bars.append(bar);
+  }
+  axis.append(node('time',utcText(min)),node('time',utcText(max)));
+  const selection=node('div',null,'row selection');
+  selection.append(description,reset);
+  chart.replaceChildren(bars,axis,selection);
+  reset.disabled=true;
 }
 function activities(){
   if(!result)return;
   const key=$('#artifact').value;
-  const list=result[key].filter(row=>
-    (!$('#deleted').checked||['1','true'].includes(String(row.deleted).toLowerCase()))&&matches(row,$('#search').value));
+  const timeline=key==='timeline';
+  show('#histogram',timeline);
+  show('#timelineTools',timeline);
+  const onlyDeleted=$('#deleted').checked, search=$('#search').value;
+  const list=result[key].filter(row=>{
+    if(onlyDeleted&&!deleted(row))return false;
+    if(timeline&&range){
+      const t=Date.parse(row.timestamp_utc);
+      if(!(t>=range.from&&t<=range.to))return false;
+    }
+    return !search||matches(row,search);
+  });
   const headers={
     timeline:['Waktu UTC','MACB','Sumber','Partisi','Inode','Path','Terhapus','Ukuran','Mode','Deskripsi'],
     browser_history:['Waktu UTC','Browser','Event','URL','Judul','Detail','Database','Partisi','Inode','Terhapus'],
@@ -782,6 +1051,30 @@ function custodyLog(total) {
   return list;
 }
 
+function cliLog(commands) {
+  const panel=node('section');
+  panel.id='cliLog';
+  panel.append(node('h3','Perintah CLI (Read-Only)'));
+  if(!commands){
+    panel.append(node('p','Server belum menyediakan data perintah CLI.'));
+    return panel;
+  }
+  panel.append(node('h4','Perintah Reproduksi CLI'),commandBlock(commands.equivalent_run_all),
+    node('h4','Perintah yang tercatat di custody.jsonl'));
+  if(!commands.executed_tools.length){
+    panel.append(node('p','Tidak ada perintah eksternal yang tercatat. Modul dapat berjalan melalui pustaka Python.'));
+  }else{
+    panel.append(node('p','Periksa argumen dan lokasi file sebelum menjalankan perintah dari log di terminal.'));
+    for(const entry of commands.executed_tools){
+      const line=node('div',null,'actions');
+      line.append(node('strong',entry.action),node('time',entry.ts_utc),
+        node('code','Kode keluar '+entry.returncode,entry.returncode===0?'ok':'bad'));
+      panel.append(line,commandBlock(entry.cmd));
+    }
+  }
+  return panel;
+}
+
 function renderResults(){
   const {manifest:m,integrity,custody,nsrl,detect_summary:ds}=result;
   const checks=$('#checks');
@@ -794,29 +1087,91 @@ function renderResults(){
   show('#checks');
   show('#empty',false);
   show('#work');
-  const partitionTable=node('div');
-  table(partitionTable,['Indeks','Deskripsi','Filesystem','Sektor awal','Offset byte','Jumlah sektor','Byte / sektor','Blok (B)'],m.partitions,
-    p=>[p.index,p.desc,p.fstype,p.start_sector,p.offset_bytes,p.length_sectors,p.sector_size,p.block_size],
-    'Tidak ada partisi yang dikenali. Lihat hasil carving pada tab File Pulihan.');
-  $('#summary').replaceChildren(meta([
-    ['Disk image',m.image_path,true],['Ukuran image',sizes(m.image_size)],['Waktu UTC',m.created_at_utc],
-    ['SHA-256 awal',m.initial_hashes.sha256,true],['SHA-256 akhir',integrity?.final_sha256,true],
-    ['MD5',m.initial_hashes.md5],['SHA-1',m.initial_hashes.sha1],
+  evidenceTree(m);
+  integrityProof(m,integrity);
+  $('#recoverySummary').replaceChildren(node('h3','Pemulihan dan klasifikasi NSRL'),meta([
     ['Recovery metadata',ds.metadata_engine],['Carving',ds.carving_engine],
     ['File pulihan',nsrl.total_recovered],['SHA-256 unik',nsrl.unique_sha256],
     ['Barang bukti unik',nsrl.evidence.length],['Known-good unik',nsrl.nsrl_loaded?nsrl.known_good.length:'NSRL tidak dimuat']
-  ]),node('h3','Partisi disk'),partitionTable);
+  ]));
   const actions=node('div');
   table(actions,['Tindakan','Jumlah'],Object.entries(custody.actions),x=>x);
+  const reports=node('section');
+  reports.id='reports';
+  const downloads=node('div',null,'actions');
+  downloads.append(action('Preview report.pdf',()=>reportPDF()),action('Unduh report.pdf',()=>reportPDF(true),'primary'),
+    artifactDownload('verify_report.txt'),artifactDownload('hashes.csv'));
+  reports.append(node('h3','Laporan forensik'),node('p',nsrl.nsrl_loaded
+    ? 'NSRL dimuat. '+nsrl.known_good.length+' file unik dikenal sebagai known-good. '+nsrl.evidence.length+' file unik untuk diperiksa.'
+    : 'NSRL tidak dimuat. File pulihan belum dibandingkan dengan daftar known-good.'),downloads);
   $('#audit').replaceChildren(node('h3','Audit custody.jsonl'),meta([
     ['Verifikasi',custody.chain.message],['Jumlah entri',custody.total],['Awal UTC',custody.first_ts_utc],
     ['Akhir UTC',custody.last_ts_utc],['SHA-256 baris terakhir',custody.last_line_sha256,true]
-  ]),actions,custodyLog(custody.total),node('h3','Laporan forensik'),action('Preview report.pdf',()=>reportPDF()),
-    action('Unduh report.pdf',()=>reportPDF(true),'primary'));
+  ]),actions,custodyLog(custody.total),reports,cliLog(result.cli_commands));
   recovered();
+  timelineOverview();
   activities();
+  if(!$('#hex').hidden)readHex(0);
 }
 
+
+let hexPage=null, hexRequest=0;
+async function readHex(offset) {
+  const id=++hexRequest;
+  const status=$('#hexStatus'), host=$('#hexTable');
+  const length=Number($('#hexLength').value);
+  const prev=$('#hexPrev'), next=$('#hexNext');
+  status.className='';
+  host.replaceChildren();
+  hexPage=null;
+  prev.disabled=next.disabled=true;
+  if(isE01()){
+    show('#hexForm',false);
+    status.textContent=rawOnly;
+    return;
+  }
+  $('#hexOffset').value=hexLabel(offset);
+  status.textContent='Membaca byte dari disk image...';
+  try {
+    const data=await request(urlCase(current)+'/hex?offset='+offset+'&length='+length);
+    if(id!==hexRequest)return;
+    hexPage=data;
+    const rows=[];
+    for(let i=0;i<data.length;i+=16){
+      const hex=data.hex.slice(i*2,(i+16)*2).match(/../g);
+      rows.push([hexLabel(data.offset+i),hex.join(' '),data.ascii.slice(i,i+16)]);
+    }
+    table(host,['Offset Hex','Byte (hex)','ASCII'],rows,row=>row);
+    status.textContent='Offset Hex '+data.offset_hex+' · Sektor '+data.sector+' · '+data.sector_size+
+      ' B/sektor · '+data.length+' B dibaca';
+    prev.disabled=data.offset===0;
+    next.disabled=data.offset+data.length>=data.image_size;
+  } catch(err) {
+    if(id!==hexRequest)return;
+    if(err.status===415)show('#hexForm',false);
+    status.textContent=err.message;
+    status.className='bad';
+  } finally {
+    if(step>=0 && id===hexRequest && !$('#hex').hidden)positionStep(true);
+  }
+}
+$('#hexForm').onsubmit=e=>{
+  e.preventDefault();
+  const value=$('#hexOffset').value.trim();
+  const offset=Number(value);
+  if(!/^(?:0x[0-9a-f]+|\d+)$/i.test(value)||!Number.isSafeInteger(offset)){
+    setText('#hexStatus','Masukkan offset desimal atau heksadesimal dengan awalan 0x.');
+    return;
+  }
+  if(offset>=(hexPage?.image_size??result.manifest.image_size)){
+    setText('#hexStatus',failureMessages[416]);
+    return;
+  }
+  readHex(offset);
+};
+$('#hexLength').onchange=()=>readHex(hexPage?.offset??0);
+$('#hexPrev').onclick=()=>readHex(Math.max(0,hexPage.offset-Number($('#hexLength').value)));
+$('#hexNext').onclick=()=>readHex(hexPage.offset+hexPage.length);
 
 const sheet=$('#sheet');
 let objectURL, mediaVersion=0;
@@ -827,11 +1182,13 @@ function clearMedia(){
   objectURL=null;
 }
 sheet.addEventListener('close',clearMedia);
-function download(url,name){
+function saveBlob(blob,name){
+  const url=URL.createObjectURL(blob);
   const a=node('a');
   a.download=name;
   a.href=url;
   a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function media(path,name,save=false) {
   clearMedia();
@@ -847,9 +1204,7 @@ async function media(path,name,save=false) {
     const blob=await response.blob();
     if(key!==mediaVersion)return;
     if(save){
-      const link=URL.createObjectURL(blob);
-      download(link,name);
-      setTimeout(()=>URL.revokeObjectURL(link),1000);
+      saveBlob(blob,name);
       return;
     }
     const type=blob.type.split(';')[0];
@@ -889,7 +1244,7 @@ async function media(path,name,save=false) {
   }
 }
 function openFile(f) {
-  setText('#sheetType','Dossier bukti / '+current);
+  setText('#sheetType','Detail File / '+current);
   setText('#sheetTitle',f.name);
   const status=f.health?.status||'unknown';
   const intact=status==='intact', broken=/truncated|corrupted/.test(status);
@@ -899,7 +1254,10 @@ function openFile(f) {
     ['Path asal',f.source_path,true],['Klasifikasi',kind(f)],['Metode',f.source_method],
     ['Inode',f.source_inode],['Ukuran',f.size+' byte'],['Sektor',sector(f)],['Offset byte',f.sector_info?.byte_offset],
     ['Sumber koordinat',f.sector_info?.source],['Pemeriksaan',f.health?.detail],['SHA-256',f.sha256,true]
-  ]));
+  ]),hexAction('Lihat di Hex Inspector',f.sector_info?.byte_offset));
+  if(isE01() || f.sector_info?.byte_offset==null){
+    $('#metadata').append(node('small',isE01()?rawOnly:'Offset file ini tidak tersedia.'));
+  }
   media(urlCase(current)+'/recovered/'+f.index+'/preview',f.name);
 }
 function reportPDF(save=false){
@@ -908,4 +1266,159 @@ function reportPDF(save=false){
   $('#metadata').replaceChildren();
   media(urlCase(current)+'/report.pdf','report.pdf',save);
 }
+const presenters=[
+  {first:0, label:'A: Collect + Protect', title:'Modul 1–2: Collect & Protect (Orang A)'},
+  {first:3, label:'B: Extract', title:'Modul 3: Extract (Orang B)'},
+  {first:5, label:'C: Detect', title:'Modul 4: Detect (Orang C)'},
+  {first:7, label:'D: Report', title:'Modul 5: Report (Orang D)'}
+];
+const steps=[
+  {target:'#triage', compact:()=>$('#intake').hidden?'#session > .row:first-child, #caseName':'#runForm',
+    title:'Buka bukti secara read-only',
+    text:'Collect menyalin image ke folder evidence dan menetapkan izin baca saja (0444). Expected Hash opsional karena raw image tidak menyimpan hash akuisisi.'},
+  {tab:'summary', target:'#summary .evidence', compact:()=>'#evidenceTree', title:'Baca tabel partisi',
+    text:'pytsk3 membaca tabel MBR atau GPT jika tersedia. Pilih partisi untuk melihat start_sector (LBA) dan offset_bytes, yaitu LBA dikali ukuran sektor.'},
+  {tab:'summary', target:'#integrityProof', compact:()=>$('#liveProof time, #liveProof .bad')?'#liveProof':'#shaComparison',
+    title:'Bandingkan hash bukti',
+    text:'SHA-256 awal dan akhir yang sama menunjukkan isi image tetap identik. Tekan Re-Verify Sekarang untuk menghitung ulang tiga hash dan memeriksa rantai custody.jsonl.'},
+  {tab:'timeline', target:'#artifactCounts, #histogram', title:'Telusuri aktivitas dalam UTC',
+    text:'Bandingkan waktu MACB sistem file dengan riwayat browser dan file terbaru dalam UTC. Pilih batang histogram untuk membatasi rentang waktu.'},
+  {tab:'timeline', target:'#timelineTools, #timeline .filters', title:'Saring dan ekspor timeline',
+    text:'Cari kata kunci atau pilih Hanya yang terhapus. Unduh timeline.csv untuk memperoleh seluruh entri, termasuk yang disembunyikan filter.'},
+  {target:'#proses .stage, #folder', title:'Periksa sektor file pulihan',
+    text:'Pilih penanda sektor pada disk atau nama file dalam folder. Detect menyalin byte ke out/recovered/ tanpa menulis kembali ke image bukti.'},
+  {tab:'files', target:'#recovered', title:'Periksa file dan offset',
+    text:'fls -d dan icat atau pytsk3 membaca metadata. PhotoRec atau pemindai signature mencari file di ruang tak teralokasi. Periksa keutuhan di Detail File dan cocokkan byte di Hex Inspector jika offset tersedia.'},
+  {tab:'audit', target:'#reports', title:'Tinjau NSRL dan laporan',
+    text:'Jika dimuat, NSRL memisahkan file known-good berdasarkan hash. Tunjukkan temuan di report.pdf dan bukti integritas di verify_report.txt.'},
+  {tab:'audit', target:'#cliLog', title:'Reproduksi lewat terminal',
+    text:'Salin perintah run_all.py untuk mengulang analisis di terminal dalam direktori terpisah. Panel ini hanya menampilkan perintah dan log alat eksternal dari custody.jsonl.'}
+];
+let step=-1;
+const overlay=$('#presentation'), card=$('#stepCard');
+for(const person of presenters){
+  const jump=()=>showStep(person.first);
+  $('#roleLinks').append(action(person.label,jump));
+  const shortcut=action(person.label[0],jump);
+  shortcut.setAttribute('aria-label',person.label);
+  $('#stepRoles').append(shortcut);
+}
+function stopPresentation(){
+  step=-1;
+  overlay.hidden=true;
+  delete overlay.dataset.step;
+  $('#togglePresentation').setAttribute('aria-pressed',false);
+  setText('#togglePresentation','Mulai Mode Presentasi');
+  if(!$('#prefs').open)$('#settings').focus({preventScroll:true});
+}
+function showStep(index){
+  if(index<0||index>=steps.length)return;
+  step=index;
+  overlay.hidden=busy;
+  if(busy)return;
+  $('#prefs').close();
+  overlay.dataset.step=index+1;
+  $('#togglePresentation').setAttribute('aria-pressed',true);
+  setText('#togglePresentation','Hentikan Mode Presentasi');
+  const item=steps[index], person=presenters.findLast(p=>index>=p.first);
+  const missing=index>0&&!result;
+  if(!missing && item.tab){
+    selectTab($('[aria-controls="'+item.tab+'"]'));
+    if(item.tab==='timeline' && $('#artifact').value!=='timeline'){
+      $('#artifact').value='timeline';
+      activities();
+    }
+  }
+  setText('#stepRole',person.title);
+  setText('#stepNumber',(index+1)+' / '+steps.length);
+  setText('#stepTitle',item.title);
+  setText('#stepText',missing
+    ? 'Buka kasus dari Riwayat Kasus atau jalankan 1 disk image terlebih dahulu untuk melihat data pada langkah ini.'
+    : item.text);
+  $$('#stepRoles button').forEach((b,i)=>b.setAttribute('aria-pressed',presenters[i]===person));
+  $('#previousStep').disabled=index===0;
+  setText('#nextStep',index===steps.length-1?'Selesai':'Lanjut');
+  if(!card.contains(document.activeElement))card.focus({preventScroll:true});
+  card.scrollTop=0;
+  positionStep(true);
+}
+
+// Measure the selected panels together, including the disk and folder on separate rows.
+function targetBounds(selector){
+  const boxes=$$(selector).map(el=>el.getBoundingClientRect()).filter(r=>r.width && r.height);
+  if(!boxes.length)return null;
+  return {
+    left:Math.min(...boxes.map(r=>r.left)), top:Math.min(...boxes.map(r=>r.top)),
+    right:Math.max(...boxes.map(r=>r.right)), bottom:Math.max(...boxes.map(r=>r.bottom))
+  };
+}
+function positionStep(center=false){
+  if(overlay.hidden)return;
+  const w=document.documentElement.clientWidth, h=window.innerHeight;
+  const cw=card.offsetWidth, ch=card.offsetHeight, gap=44, edge=12;
+  const space=h-ch-gap-edge*2;
+  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(n,hi));
+  const item=steps[step];
+  const target=step>0 && !result?'#riwayat':item.tab && result && !$('#hex').hidden?'#hex':item.target;
+  let rect=targetBounds(target);
+  const frame=$('#spotlight'), line=$('#pointerLine');
+  if(rect && rect.bottom-rect.top>space){
+    // Keep the controls in view when the full panel exceeds the available height.
+    if(target==='#hex')rect=targetBounds('#hexStatus, #hexTable');
+    else if(target===item.target && item.compact)rect=targetBounds(item.compact());
+  }
+  if(!rect){
+    frame.hidden=true;
+    return;
+  }
+  let {left,right,top,bottom}=rect;
+  const side=right+gap+cw+edge<=w || left>=cw+gap+edge;
+  if(center){
+    const room=side?h:space;
+    const start=(room-Math.min(room,bottom-top))/2+(side?0:edge);
+    const max=document.documentElement.scrollHeight-h;
+    const dest=scrollY+top-start;
+    const previous=scrollY;
+    window.scrollTo({top:!side && dest>max?dest-ch-gap:dest,behavior:'instant'});
+    top+=previous-scrollY;
+    bottom+=previous-scrollY;
+  }
+  const above=!side && top>h-bottom;
+  const x=side?(right+gap+cw+edge<=w?right+gap:left-gap-cw):clamp((left+right-cw)/2,edge,w-cw-edge);
+  const y=side?clamp((top+bottom-ch)/2,edge,h-ch-edge)
+    :above?Math.max(edge,top-ch-gap):Math.min(h-ch-edge,bottom+gap);
+  card.style.left=x+'px';
+  card.style.top=y+'px';
+  left=Math.max(4,left-6);
+  right=Math.min(w-4,right+6);
+  top=Math.max(4,top-6,above?y+ch+gap-6:0);
+  bottom=Math.min(h-4,bottom+6,side||above?h:y-gap+6);
+  frame.hidden=bottom<=top || rect.bottom<=0 || rect.top>=h;
+  if(frame.hidden)return;
+  Object.assign(frame.style,{left:left+'px',top:top+'px',width:(right-left)+'px',height:(bottom-top)+'px'});
+  const cx=x+cw/2, cy=y+ch/2;
+  line.setAttribute('x1',side?(x>right?x:x+cw):cx);
+  line.setAttribute('y1',side?cy:above?y+ch:y);
+  line.setAttribute('x2',side?(x>right?right:left):clamp(cx,left+8,right-8));
+  line.setAttribute('y2',side?clamp(cy,top+8,bottom-8):above?top:bottom);
+}
+$('#togglePresentation').onclick=()=>step<0?showStep(0):stopPresentation();
+$('#stopStep').onclick=stopPresentation;
+$('#previousStep').onclick=()=>showStep(step-1);
+$('#nextStep').onclick=()=>step===steps.length-1?stopPresentation():showStep(step+1);
+addEventListener('keydown',e=>{
+  if(overlay.hidden || $('dialog[open]') || e.altKey || e.ctrlKey || e.metaKey)return;
+  if(e.key==='Escape')stopPresentation();
+  else if(e.target.matches('input,select,textarea'))return;
+  else if(e.key==='ArrowRight')showStep(step+1);
+  else if(e.key==='ArrowLeft')showStep(step-1);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+},true);
+addEventListener('scroll',()=>positionStep(),{passive:true});
+addEventListener('resize',()=>positionStep(true));
+const stepObserver=new ResizeObserver(()=>positionStep());
+for(const el of [card,$('.hero'),$('#work'),$('#history')])stepObserver.observe(el);
+
 connect();

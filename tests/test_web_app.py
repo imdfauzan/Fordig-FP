@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import shlex
 import shutil
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event
 
@@ -12,7 +14,7 @@ import test_detect
 from fastapi.testclient import TestClient
 
 import web_app
-from disktriage.protect import hash_file, verify_chain
+from disktriage.protect import CustodyLog, hash_file, verify_chain
 
 fat32_deleted_image = test_detect.fat32_deleted_image
 
@@ -169,6 +171,12 @@ def test_triage_end_to_end(tmp_path, fat32_deleted_image, upload, monkeypatch):
             == 409
         )
         result = client.get(url + "/result").json()
+        command = result["cli_commands"]["equivalent_run_all"]
+        name = "image.img" if upload else "disk.img"
+        assert command.startswith("DISKTRIAGE_NSRL=cases/demo/inputs/nsrl.txt python run_all.py ")
+        assert f"--image cases/demo/evidence/{name}" in command
+        assert f"--expected-hash {before['sha256']}" in command
+        assert str(tmp_path) not in command
         assert result["manifest"]["expected_hash_check"]["match"]
         assert result["integrity"]["status"] == "INTEGRITY OK"
         chain = verify_chain(tmp_path / "cases/demo/custody/custody.jsonl")
@@ -196,6 +204,44 @@ def test_triage_end_to_end(tmp_path, fat32_deleted_image, upload, monkeypatch):
             assert preview.headers["x-content-type-options"] == "nosniff"
             assert preview.headers["content-type"].startswith(mime)
             assert hashlib.sha256(preview.content).hexdigest() == expected[name]
+            if name == "photo.jpg":
+                offset = items[index]["sector_info"]["byte_offset"]
+                page = client.get(url + "/hex", params={"offset": offset, "length": 16}).json()
+                assert page["hex"].startswith("ffd8ff")
+                assert bytes.fromhex(page["hex"]) == preview.content[:16]
+
+        case = tmp_path / "cases/demo"
+        log = case / "custody/custody.jsonl"
+        manifest = case / "out/manifest.json"
+        evidence = Path(result["manifest"]["image_path"])
+        saved = log.read_bytes(), manifest.read_bytes()
+        for _ in range(2):
+            check = client.post(url + "/reverify").json()
+            assert check["initial_hashes"] == check["reverified_hashes"] == result["manifest"]["initial_hashes"]
+            assert check["matches_initial"] and check["status"] == "INTEGRITY OK"
+            assert check["chain_ok"] and check["chain_entries"] == chain.entries
+            assert check["chain_message"] == chain.message
+            assert check["expected_hash_check"] == result["manifest"]["expected_hash_check"]
+            assert check["case_id"] == "demo" and check["image_name"] == evidence.name
+            assert check["image_size"] == before["size"]
+            assert datetime.fromisoformat(check["checked_at_utc"]).utcoffset() == timedelta(0)
+        txt = client.get(url + "/verify-report.txt")
+        assert txt.headers["content-type"] == "text/plain; charset=utf-8"
+        assert txt.headers["content-disposition"] == 'attachment; filename="demo-verify-report.txt"'
+        for key, label in (("md5", "MD5"), ("sha1", "SHA-1"), ("sha256", "SHA-256")):
+            assert f"Initial {label}: {before[key]}" in txt.text
+        assert f"Final SHA-256: {before['sha256']}" in txt.text
+        assert f"Expected Hash Check: sha256 {before['sha256']} (MATCH)" in txt.text
+        assert "INTEGRITY OK" in txt.text and chain.message in txt.text
+        assert "FAT32 | 0 | 0x00000000" in txt.text
+        for artifact in ("timeline", "hashes"):
+            csv = client.get(f"{url}/export/{artifact}")
+            assert csv.headers["content-type"] == "text/csv; charset=utf-8"
+            assert csv.headers["content-disposition"] == f'attachment; filename="demo-{artifact}.csv"'
+            assert csv.content == (case / "out" / f"{artifact}.csv").read_bytes()
+        assert (log.read_bytes(), manifest.read_bytes()) == saved
+        assert hash_file(evidence) == hash_file(image) == before
+        assert verify_chain(log) == chain
 
 
 def test_preview_restricts_paths_sizes_and_mime(tmp_path):
@@ -239,3 +285,176 @@ def test_failed_job_closes_stream(tmp_path):
         assert '"stage": "error"' in client.get(job + "/events").text
         assert client.get(job).json()["status"] == "failed"
         assert client.get("/api/cases/failed/result").status_code == 409
+
+
+@pytest.fixture
+def saved_case(tmp_path):
+    case = tmp_path / "cases/lab"
+    out = case / "out"
+    out.mkdir(parents=True)
+    image = case / "evidence/lab disk.dd"
+    image.parent.mkdir()
+    image.write_bytes(bytes(4096) + b"\xff\xd8\xff\x00 ~\x7fABC" + bytes(4086))
+    image.chmod(0o444)
+    initial = hash_file(image)
+    size = initial.pop("size")
+    manifest = {
+        "case_id": "lab", "image_path": str(image), "image_size": size, "initial_hashes": initial,
+        "created_at_utc": "2026-12-17T00:00:00+00:00",
+        "partitions": [{
+            "index": 2, "sector_size": 4096, "start_sector": 1, "offset_bytes": 4096,
+            "length_sectors": 1, "desc": "Data", "fstype": "NTFS",
+        }],
+    }
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    (out / "timeline.csv").write_text("timestamp_utc,deleted\n")
+    (out / "hashes.csv").write_text("path,sha256\n")
+    custody = CustodyLog(case / "custody/custody.jsonl", "lab")
+    custody.append("integrity_check", image, ok=True, final_sha256=initial["sha256"])
+    return case
+
+
+def test_hex_bounds_and_raw_report(tmp_path, saved_case):
+    url = "/api/cases/lab"
+    with TestClient(web_app.create_app(tmp_path)) as client:
+        default = client.get(url + "/hex").json()
+        assert default["offset"] == 0 and default["length"] == 512
+        page = client.get(url + "/hex?offset=4096&length=10").json()
+        assert page == {
+            "case_id": "lab", "image_name": "lab disk.dd", "image_size": 8192, "sector_size": 4096,
+            "offset": 4096, "offset_hex": "0x00001000", "sector": 1, "length": 10,
+            "hex": "ffd8ff00207e7f414243", "ascii": ".... ~.ABC",
+        }
+        assert client.get(url + "/hex?length=4096").json()["length"] == 4096
+        assert client.get(url + "/hex?offset=8191").json()["length"] == 1
+        for query in ("length=4097", "length=0", "offset=-1"):
+            assert client.get(url + "/hex?" + query).status_code == 422
+        for offset in (8192, 8193, 2**64):
+            assert client.get(f"{url}/hex?offset={offset}").status_code == 416
+        text = client.get(url + "/verify-report.txt").text
+        assert "Sector count: 2" in text and "2 | NTFS | 1 | 0x00001000 | 1 | Data" in text
+        assert "raw image containers (.dd/.img/.raw) do not embed acquisition hashes" in text
+        assert "CUSTODY CHAIN VERIFIED" in text and str(tmp_path) not in text
+        assert client.post(url + "/reverify").json()["expected_hash_check"] is None
+
+
+def test_only_staged_evidence_and_allowed_exports(tmp_path, saved_case):
+    url = "/api/cases/lab"
+    outside = tmp_path / "secret.dd"
+    outside.write_bytes(b"private")
+    out = saved_case / "out"
+    manifest = out / "manifest.json"
+    metadata = json.loads(manifest.read_text())
+    metadata["image_path"] = str(outside)
+    manifest.write_text(json.dumps(metadata))
+    with TestClient(web_app.create_app(tmp_path)) as client:
+        for method, endpoint in (("GET", "/hex"), ("POST", "/reverify")):
+            assert client.request(method, url + endpoint).status_code == 404
+        (saved_case / "evidence/secret.dd").symlink_to(outside)
+        for method, endpoint in (("GET", "/hex"), ("POST", "/reverify")):
+            assert client.request(method, url + endpoint).status_code in (400, 404)
+        for artifact in ("manifest", "timeline.csv", "%2e%2e%2fmanifest.json", "hashes%2F..%2Fmanifest"):
+            assert client.get(url + "/export/" + artifact).status_code in (400, 404)
+        (out / "timeline.csv").unlink()
+        assert client.get(url + "/export/timeline").status_code == 404
+        (out / "timeline.csv").symlink_to(manifest)
+        assert client.get(url + "/export/timeline").status_code == 404
+        (saved_case / "evidence").rename(saved_case / "original")
+        (saved_case / "evidence").symlink_to(out)
+        manifest.write_text('{"image_path": "manifest.json"}')
+        assert client.get(url + "/hex").status_code == 404
+        manifest.write_text("{")
+        assert client.get(url + "/hex").status_code == 409
+
+
+def test_e01_is_not_raw(tmp_path, saved_case):
+    manifest = saved_case / "out/manifest.json"
+    metadata = json.loads(manifest.read_text())
+    image = saved_case / "evidence/disk.E01"
+    image.write_bytes(b"EVF")
+    metadata["image_path"] = str(image)
+    manifest.write_text(json.dumps(metadata))
+    with TestClient(web_app.create_app(tmp_path)) as client:
+        response = client.get("/api/cases/lab/hex")
+        assert response.status_code == 415 and "E01" in response.json()["detail"]
+        assert "raw image containers" not in client.get("/api/cases/lab/verify-report.txt").text
+
+
+def test_invalid_manifest_fields_are_rejected(tmp_path, saved_case):
+    manifest = saved_case / "out/manifest.json"
+    metadata = json.loads(manifest.read_text())
+    with TestClient(web_app.create_app(tmp_path)) as client:
+        for invalid in ({"partitions": [None]}, {"expected_hash_check": {"expected": [1]}}):
+            manifest.write_text(json.dumps({**metadata, **invalid}))
+            for path in ("hex", "verify-report.txt", "result"):
+                assert client.get("/api/cases/lab/" + path).status_code == 409
+            assert client.post("/api/cases/lab/reverify").status_code == 409
+
+
+def test_hash_mismatch_and_empty_custody(tmp_path, saved_case):
+    url = "/api/cases/lab"
+    log = saved_case / "custody/custody.jsonl"
+    manifest = saved_case / "out/manifest.json"
+    metadata = json.loads(manifest.read_text())
+    other = bytearray(Path(metadata["image_path"]).read_bytes())
+    other[0] ^= 1
+    metadata["initial_hashes"]["sha256"] = hashlib.sha256(other).hexdigest()
+    manifest.write_text(json.dumps(metadata))
+    with TestClient(web_app.create_app(tmp_path)) as client:
+        check = client.post(url + "/reverify").json()
+        assert not check["matches_initial"] and check["status"] == "INTEGRITY FAIL"
+        assert check["chain_ok"]
+        txt = client.get(url + "/verify-report.txt").text
+        assert "INTEGRITY FAIL" in txt and "verification passed" not in txt
+        log.write_bytes(b"")
+        check = client.post(url + "/reverify").json()
+        assert not check["chain_ok"] and check["chain_entries"] == 0
+        custody = client.get(url + "/result").json()["custody"]
+        assert not custody["chain_ok"] and not custody["chain"]["valid"]
+        assert "CUSTODY CHAIN FAILED" in client.get(url + "/verify-report.txt").text
+
+
+def test_cli_commands_from_custody(tmp_path, saved_case, monkeypatch):
+    log = saved_case / "custody/custody.jsonl"
+    with TestClient(web_app.create_app(tmp_path)) as client:
+        url = "/api/cases/lab/result"
+        cli = client.get(url).json()["cli_commands"]
+        assert not cli["executed_tools"]
+        assert shlex.split(cli["equivalent_run_all"]) == [
+            "python", "run_all.py", "--case-id", "lab", "--image", "cases/lab/evidence/lab disk.dd",
+            "--cases-root", "replay-cases",
+        ]
+        custody = CustodyLog(log, "lab")
+        custody.append("extract_cmd", "disk", cmd="fls -r disk.dd", returncode=0)
+        custody.append("detect_cmd", "disk", cmd="icat disk.dd 123", returncode=-1)
+        commands = client.get(url).json()["cli_commands"]["executed_tools"]
+        assert commands == [
+            {k: entry[k] for k in ("ts_utc", "action", "cmd", "returncode")}
+            for entry in map(json.loads, log.read_text().splitlines()[1:])
+        ]
+        reference = tmp_path / "external nsrl.txt"
+        reference.write_text("a" * 32)
+        monkeypatch.setenv("DISKTRIAGE_NSRL", str(reference))
+        command = client.get(url).json()["cli_commands"]["equivalent_run_all"]
+        assert command.startswith("DISKTRIAGE_NSRL=") and str(tmp_path) not in command
+
+
+def test_v2_auth_and_cors(tmp_path, saved_case, monkeypatch):
+    monkeypatch.setenv("DISKTRIAGE_API_TOKEN", "test-token")
+    monkeypatch.setenv("DISKTRIAGE_CORS_ORIGINS", "https://lab.example")
+    headers = {"Origin": "https://lab.example", "Authorization": "Bearer test-token"}
+    blocked = {**headers, "Origin": "https://other.example"}
+    with TestClient(web_app.create_app(tmp_path)) as client:
+        for path in ("reverify", "hex", "verify-report.txt", "export/timeline", "export/hashes", "result"):
+            url = "/api/cases/lab/" + path
+            method = "POST" if path == "reverify" else "GET"
+            assert client.request(method, url).status_code == 401
+            response = client.request(method, url, headers=headers)
+            assert response.status_code == 200
+            assert response.headers["access-control-allow-origin"] == headers["Origin"]
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.headers["cache-control"] == "no-store"
+            response = client.request(method, url, headers=blocked)
+            assert "access-control-allow-origin" not in response.headers
+            if method == "POST":
+                assert response.status_code == 403
