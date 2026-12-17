@@ -198,10 +198,11 @@ flowchart LR
 > Timestamp FAT tidak menyimpan zona waktu, jadi diasumsikan UTC. Pada FAT, huruf pertama nama file terhapus diganti `_` (perilaku normal FAT).
 
 ### Modul 4: Detect — `disktriage/detect.py` (Hikari)
-`run_detect(ctx, custody, out_dir, work_dir, manifest=None)` bekerja dalam tiga lapis:
-1. **Metadata recovery:** `fls -r -d -p` + `icat -r` ke `out/recovered/icat/p<index>/`. Direktori, entri virtual (`$MFT`, `$OrphanFiles`), inode `(realloc)`, dan hasil 0 byte dilewati. Fallback: `pytsk3` (`pytsk3_deleted`).
-2. **Carving:** PhotoRec non-interaktif (`/cmd`) ke `out/recovered/photorec/`, tetap jalan walaupun boot sector rusak. File yang identik dengan file aktif atau duplikat dibuang berdasarkan SHA-256. Fallback: carver Python untuk JPEG, PNG, PDF, GIF, dan ZIP (`python_carver`).
-3. **Validasi keutuhan read-only:** pemeriksaan header/footer (`intact`, `truncated_or_corrupted`, `header_mismatch_or_corrupted`, `unverified_binary`) disimpan ke `out/detect_summary.json`.
+1. `fls -r -d -p` dan `icat -r` atau pytsk3 memulihkan file terhapus ke `out/recovered/icat/p<index>/`. File reguler di `$OrphanFiles` ikut diperiksa bila metadatanya menunjukkan status terhapus. Inode yang dipakai ulang dilewati.
+2. `allocation.py` membaca tabel FAT, bitmap NTFS atau daftar blok bebas dari `blkls`. PhotoRec atau pemindai Python mencari file per partisi. Kandidat dicocokkan dengan rentang dan byte bukti. Jika peta alokasi tidak terbaca, seluruh partisi dipindai dengan peringatan bahwa temuan bisa mencakup file aktif.
+3. `file_health.py` memeriksa struktur hasil tanpa mengubah byte. `out/detect_summary.json`, web dan PDF membedakan keutuhan format dari kepastian pemulihan. Urutan beberapa cluster FAT yang hilang dilaporkan ambigu.
+
+Lihat [panduan Detect](walktrough/Job%20Orang%20C.md) untuk membuat dua image latihan dengan `python scripts/generate_recovery_demo.py` dan mencocokkan hasil melalui `python scripts/benchmark_detect.py --suite demo`.
 
 ### Modul 5: Report — `disktriage/report.py` (Rafika)
 ```python
@@ -228,12 +229,15 @@ Fordig-FP/
 │   ├── collect.py                  # Collect: intake read-only, EvidenceContext, manifest, integrity
 │   ├── protect.py                  # Protect: hashing, CustodyLog, verify_chain, hashes.csv
 │   ├── extract.py                  # Extract: timeline, riwayat browser, recent files
-│   ├── detect.py                   # Detect: fls -d / icat, PhotoRec, validasi keutuhan
+│   ├── detect.py                   # Detect, pemulihan metadata dan carving
+│   ├── allocation.py               # Peta ruang bebas per partisi
+│   ├── file_health.py              # Pemeriksaan format file pulihan
 │   └── report.py                   # Report: filter NSRL, report.pdf
 ├── scripts/
 │   ├── create_test_images.sh       # 4 test image (FAT32, NTFS, ext4, MBR+FAT32) + answer_key.csv
 │   ├── generate_handoff_samples.py # Contoh manifest/custody/hashes untuk tim
 │   ├── setup_fedora.sh             # Setup alternatif untuk Fedora
+│   ├── generate_recovery_demo.py   # Image latihan FAT32 dan metadata rusak
 │   └── benchmark_detect.py         # Benchmark akurasi Detect
 ├── tests/                          # test_protect, test_collect, test_extract, test_detect, test_report
 ├── docs/                           # PRD.md, MEMORY.md, HISTORY.md
@@ -332,7 +336,7 @@ Benchmark Detect `--suite unseen-hard` di Fedora (mode fallback Python): **9/9 f
 | **Distro WSL default `docker-desktop`** | `./setup.sh` gagal dengan *can't execute 'bash'*. | Jalankan `wsl -d Ubuntu` atau `wsl --set-default Ubuntu`. |
 | **`losetup -P` di WSL** | Device `loopXp1` tidak dibuat, jadi partisi di `test_mbr_fat32.img` tidak ter-format (`fsstat -o 2048` → *Cannot determine file system type*). | Usulan: loop device ber-offset `losetup -f --show -o $((2048*512)) --sizelimit $((129024*512))` di `create_test_images.sh`. |
 | **Path repo mengandung spasi** | Shebang stub `fls`/`icat` di `test_detect.py` tidak bisa dieksekusi. | Stub dibungkus wrapper (commit `d374060`), perlu verifikasi ulang. |
-| **PhotoRec asli vs carver Python** | Dengan PhotoRec asli, JPEG hasil carving di `test_run_detect_corrupted_filesystem_carving` beda SHA-256 dari sumbernya. | Assertion test perlu disesuaikan untuk PhotoRec asli. |
+| **PhotoRec asli vs carver Python** | Dengan PhotoRec asli, JPEG hasil carving di `test_run_detect_corrupted_filesystem_carving` beda SHA-256 dari sumbernya. | Periksa offset, panjang dan hash terhadap kunci untuk setiap engine. Generator latihan baru memakai JPEG dari Pillow. |
 | **CRLF vs LF Windows–WSL** | File yang tidak diubah tampak `modified` di `git status`. | Cek dengan `git diff --ignore-cr-at-eol --stat`, dan add file satu per satu (hindari `git add .`). |
 
 ---

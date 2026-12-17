@@ -6,7 +6,7 @@ Pipeline (Project 8, Module 4 "Deleted recovery" + "Carver"):
         |-- Layer 1: fls -r -d -p -o <start_sector>  --> deleted entries & inodes
         |       '-- icat -r -o <start_sector> <inode> --> out/recovered/icat/<part>/...
         |       (fallback: pytsk3 unallocated walk if fls/icat unavailable)
-        |-- Layer 2: PhotoRec /cmd (non-interactive)  --> work/photorec_raw/
+        |-- Layer 2: PhotoRec /cmd on a temporary partition view
         |       '-- filter active/duplicate hashes    --> out/recovered/photorec/...
         |       (fallback: pure-Python signature carver if photorec unavailable)
         |-- Layer 3: Read-only file health check      --> out/detect_summary.json
@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import mmap
 import os
 import re
 import shutil
@@ -33,9 +32,12 @@ import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Iterator
 
+from disktriage.allocation import ScanRegion, scan_regions
 from disktriage.collect import EvidenceContext
+from disktriage.file_health import inspect_file_health
 from disktriage.protect import CustodyLog, hash_file
 
 try:
@@ -59,7 +61,7 @@ FLS_LINE_RE = re.compile(
 )
 
 VIRTUAL_SKIP_RE = re.compile(
-    r"(^|/)(\$OrphanFiles|\$FAT\d+|\$MBR|\$MFT|\$MFTMirr|\$LogFile|\$Volume|"
+    r"(^|/)(\$OrphanFiles$|\$FAT\d+|\$MBR|\$MFT|\$MFTMirr|\$LogFile|\$Volume|"
     r"\$AttrDef|\$Bitmap|\$Boot|\$BadClus|\$Secure|\$UpCase|\$Extend|"
     r"System Volume Information)(/|$)",
     re.I,
@@ -167,96 +169,6 @@ def _run_tool(
 
 
 # --------------------------------------------------------------------------- #
-# Layer 3 helper: Pemeriksa keutuhan file secara read-only (tanpa ubah byte!)
-# --------------------------------------------------------------------------- #
-def inspect_file_health(path: Path) -> dict[str, str]:
-    """Periksa keutuhan struktur header/footer file hasil pulihan secara read-only.
-
-    PENTING: Fungsi ini HANYA membaca file dan tidak pernah mengubah isi byte-nya
-    agar nilai hash SHA-256 bukti tetap autentik terhadap kunci jawaban.
-    """
-    size = path.stat().st_size
-    if size == 0:
-        return {"status": "empty", "detected_type": "empty", "detail": "0-byte file"}
-
-    with open(path, "rb") as f:
-        head = f.read(min(size, 65536))
-        if size > 65536:
-            f.seek(max(0, size - 4096))
-            tail = f.read(4096)
-        else:
-            tail = head
-
-    ext = path.suffix.lower()
-
-    # JPEG: SOI (FF D8 FF) ... EOI (FF D9)
-    if head.startswith(b"\xff\xd8\xff") or ext in (".jpg", ".jpeg"):
-        if not head.startswith(b"\xff\xd8\xff"):
-            return {"status": "header_mismatch_or_corrupted", "detected_type": "jpeg",
-                    "detail": "ekstensi JPEG tetapi header bukan FF D8 FF"}
-        if tail.rstrip(b"\x00").endswith(b"\xff\xd9"):
-            return {"status": "intact", "detected_type": "jpeg", "detail": "SOI dan EOI lengkap"}
-        return {"status": "truncated_or_corrupted", "detected_type": "jpeg",
-                "detail": "header JPEG valid tetapi footer EOI (FF D9) tidak ditemukan"}
-
-    # PNG: signature 8 byte ... chunk IEND + CRC
-    if head.startswith(b"\x89PNG\r\n\x1a\n") or ext == ".png":
-        if not head.startswith(b"\x89PNG\r\n\x1a\n"):
-            return {"status": "header_mismatch_or_corrupted", "detected_type": "png",
-                    "detail": "ekstensi PNG tetapi signature awal tidak cocok"}
-        if b"IEND\xaeB`\x82" in tail:
-            return {"status": "intact", "detected_type": "png", "detail": "signature PNG dan IEND lengkap"}
-        return {"status": "truncated_or_corrupted", "detected_type": "png",
-                "detail": "header PNG valid tetapi chunk penutup IEND hilang"}
-
-    # PDF: %PDF- ... %%EOF
-    if head.startswith(b"%PDF-") or ext == ".pdf":
-        if not head.startswith(b"%PDF-"):
-            return {"status": "header_mismatch_or_corrupted", "detected_type": "pdf",
-                    "detail": "ekstensi PDF tetapi header bukan %PDF-"}
-        if b"%%EOF" in tail:
-            return {"status": "intact", "detected_type": "pdf", "detail": "header %PDF- dan %%EOF lengkap"}
-        return {"status": "truncated_or_corrupted", "detected_type": "pdf",
-                "detail": "header PDF valid tetapi penanda akhir %%EOF tidak ditemukan"}
-
-    # GIF: GIF87a/GIF89a ... 0x3B
-    if head.startswith((b"GIF87a", b"GIF89a")) or ext == ".gif":
-        if not head.startswith((b"GIF87a", b"GIF89a")):
-            return {"status": "header_mismatch_or_corrupted", "detected_type": "gif",
-                    "detail": "ekstensi GIF tetapi header tidak cocok"}
-        if tail.rstrip(b"\x00").endswith(b"\x3b"):
-            return {"status": "intact", "detected_type": "gif", "detail": "header GIF dan trailer 0x3B lengkap"}
-        return {"status": "truncated_or_corrupted", "detected_type": "gif",
-                "detail": "header GIF valid tetapi byte penutup 0x3B hilang"}
-
-    # ZIP & dokumen Office modern (DOCX/XLSX/PPTX)
-    if head.startswith(b"PK\x03\x04") or ext in (".zip", ".docx", ".xlsx", ".pptx"):
-        if not head.startswith(b"PK\x03\x04"):
-            return {"status": "header_mismatch_or_corrupted", "detected_type": "zip",
-                    "detail": "ekstensi ZIP/Office tetapi header bukan PK\\x03\\x04"}
-        if b"PK\x05\x06" in tail:
-            return {"status": "intact", "detected_type": "zip", "detail": "header ZIP dan EOCD lengkap"}
-        return {"status": "truncated_or_corrupted", "detected_type": "zip",
-                "detail": "header ZIP valid tetapi End of Central Directory (PK\\x05\\x06) hilang"}
-
-    # Teks polos (TXT, CSV, JSON, XML, MD, LOG)
-    if ext in (".txt", ".csv", ".json", ".xml", ".md", ".log"):
-        try:
-            decoded = head.decode("utf-8")
-            bad_ctrl = sum(1 for ch in decoded if ord(ch) < 32 and ch not in "\t\n\r")
-            if bad_ctrl == 0:
-                return {"status": "intact", "detected_type": "text", "detail": "UTF-8 valid tanpa karakter rusak"}
-            return {"status": "truncated_or_corrupted", "detected_type": "text",
-                    "detail": f"terdapat {bad_ctrl} byte kontrol tidak wajar pada file teks"}
-        except UnicodeDecodeError:
-            return {"status": "truncated_or_corrupted", "detected_type": "text",
-                    "detail": "gagal didekode sebagai UTF-8 (kemungkinan tertimpa data biner)"}
-
-    return {"status": "unverified_binary", "detected_type": ext.lstrip(".") or "binary",
-            "detail": "format biner di luar daftar validator bawaan (byte asli tetap dipertahankan)"}
-
-
-# --------------------------------------------------------------------------- #
 # Parser fls -d & Walker pytsk3 (read-only)
 # --------------------------------------------------------------------------- #
 def parse_fls_deleted(fls_output: str) -> dict[str, Any]:
@@ -305,14 +217,14 @@ def parse_fls_deleted(fls_output: str) -> dict[str, Any]:
     }
 
 
-def _walk_fs_entries(fs, path: str = "/", seen: set[int] | None = None, depth: int = 0) -> Iterator[tuple[str, Any]]:
+def _walk_fs_entries(fs, path: str = "/", seen: set[int] | None = None, depth: int = 0, inode=None) -> Iterator[tuple[str, Any]]:
     """Telusuri filesystem secara rekursif read-only lewat pytsk3."""
     if seen is None:
         seen = set()
     if depth > 64:
         return
     try:
-        directory = fs.open_dir(path=path)
+        directory = fs.open_dir(path=path) if inode is None else fs.open_dir(inode=inode)
     except (IOError, OSError):
         return
     for entry in directory:
@@ -324,35 +236,25 @@ def _walk_fs_entries(fs, path: str = "/", seen: set[int] | None = None, depth: i
         if name in (".", ".."):
             continue
         full = path.rstrip("/") + "/" + name
-        yield full, entry
+        # NTFS deleted directory entries can have only a name and a metadata address.
         meta = entry.info.meta
-        if meta is None or meta.type != pytsk3.TSK_FS_META_TYPE_DIR:
+        deleted = bool(entry.info.name.flags & pytsk3.TSK_FS_NAME_FLAG_UNALLOC)
+        if meta is None and deleted and entry.info.name.meta_addr:
+            try:
+                resolved = fs.open_meta(inode=entry.info.name.meta_addr)
+                meta = resolved.info.meta
+            except (OSError, RuntimeError):
+                continue
+        if meta is None or (deleted and meta.flags & pytsk3.TSK_FS_META_FLAG_ALLOC):
+            continue
+        yield full, entry
+        if meta.type not in (pytsk3.TSK_FS_META_TYPE_DIR, pytsk3.TSK_FS_META_TYPE_VIRT_DIR):
             continue
         addr = int(meta.addr)
         if addr in seen:
             continue
         seen.add(addr)
-        yield from _walk_fs_entries(fs, full, seen, depth + 1)
-
-
-def _read_tsk_entry_bytes(entry, limit: int = MAX_RECOVER_BYTES) -> bytes:
-    meta = entry.info.meta
-    if meta is None or int(meta.size) <= 0:
-        return b""
-    size = min(int(meta.size), limit)
-    chunks: list[bytes] = []
-    offset = 0
-    while offset < size:
-        n = min(1 << 20, size - offset)
-        try:
-            data = entry.read_random(offset, n)
-        except (IOError, OSError):
-            break
-        if not data:
-            break
-        chunks.append(data)
-        offset += len(data)
-    return b"".join(chunks)
+        yield from _walk_fs_entries(fs, full, seen, depth + 1, addr)
 
 
 def _collect_active_hashes(ctx: EvidenceContext, partitions: list[dict[str, Any]]) -> set[str]:
@@ -393,7 +295,7 @@ def _collect_active_hashes(ctx: EvidenceContext, partitions: list[dict[str, Any]
                     break
                 h.update(chunk)
                 offset += len(chunk)
-            if read_ok and offset > 0:
+            if read_ok and offset == size:
                 active_hashes.add(h.hexdigest())
     return active_hashes
 
@@ -426,7 +328,7 @@ def _sector_info(runs: list[tuple[int, int]], source: str, sector_size: int = 51
     }
 
 
-def _metadata_sector_info(fs, part: dict, inode: str, size: int) -> dict:
+def _metadata_sector_info(fs, part: dict, inode: str, size: int, extents=None) -> dict:
     sector_size = part.get("sector_size") or 512
     block_size = part.get("block_size") or sector_size
     unknown = _unknown_sector(f"Metadata inode {inode} (sector unavailable)", sector_size)
@@ -459,13 +361,15 @@ def _metadata_sector_info(fs, part: dict, inode: str, size: int) -> dict:
                 runs.append((base + run.addr * block_size, length))
                 remaining -= length
                 if remaining == 0:
+                    if extents is not None:
+                        extents.extend(runs)
                     return _sector_info(runs, "pytsk3_data_run", sector_size)
     except (OSError, RuntimeError, ValueError, OverflowError):
         return unknown
     return unknown
 
 
-def _photorec_sectors(carve_work: Path) -> dict[Path, dict]:
+def _photorec_sectors(carve_work: Path, extents=None, sector_size=512) -> dict[Path, dict]:
     sectors = {}
     for report in carve_work.glob("recup.*/report.xml"):
         try:
@@ -482,204 +386,172 @@ def _photorec_sectors(carve_work: Path) -> dict[Path, dict]:
             except (KeyError, ValueError):
                 continue
             if runs and all(offset >= 0 and length > 0 for offset, length in runs):
-                sectors[report.parent / Path(name).name] = _sector_info(runs, "photorec_report_xml")
+                path = report.parent / Path(name).name
+                if extents is not None:
+                    if not path.is_file():
+                        continue
+                    # PhotoRec rounds the last byte_run up to its block boundary.
+                    last_offset, last_span = runs[-1]
+                    last_size = path.stat().st_size - sum(n for _, n in runs[:-1])
+                    if not 0 < last_size <= last_span:
+                        continue
+                    runs[-1] = (last_offset, last_size)
+                    extents[path] = runs
+                sectors[path] = _sector_info(runs, "photorec_report_xml", sector_size)
     return sectors
 
 
-def _recover_deleted_metadata(
-    ctx: EvidenceContext,
-    custody: CustodyLog,
-    partitions: list[dict[str, Any]],
-    recovered_dir: Path,
-    work_dir: Path,
-) -> dict[str, Any]:
-    """Pulihkan file terhapus yang metadatanya masih tercatat oleh filesystem."""
-    fls_bin = shutil.which("fls")
-    icat_bin = shutil.which("icat")
-    use_tsk_cli = bool(fls_bin and icat_bin)
+def _deleted_regular(meta):
+    return bool(meta and meta.type == pytsk3.TSK_FS_META_TYPE_REG
+                and meta.flags & pytsk3.TSK_FS_META_FLAG_UNALLOC
+                and not meta.flags & pytsk3.TSK_FS_META_FLAG_ALLOC)
 
-    items: list[dict[str, Any]] = []
-    zero_byte_entries: list[dict[str, str]] = []
-    skipped_reallocated = 0
-    skipped_virtual = 0
 
-    if not partitions:
-        custody.append("detect_metadata_skip", ctx.image_path, reason="no recognized filesystem")
-        return {
-            "engine": "none",
-            "items": items,
-            "zero_byte_entries": zero_byte_entries,
-            "skipped_reallocated": 0,
-            "skipped_virtual": 0,
-        }
-
-    icat_base = recovered_dir / "icat"
-    tmp_dir = work_dir / "icat_tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-
-    if use_tsk_cli:
-        engine = "fls_icat"
-        for part in partitions:
-            part_label = _part_label(part)
-            start_sector = str(part["start_sector"])
-            ok, stdout_text = _run_tool(
-                [fls_bin, "-r", "-d", "-p", "-o", start_sector, ctx.image_path],
-                custody,
-                ctx.image_path,
-            )
-            if not ok:
+def _deleted_streams(fs):
+    seen = set()
+    for path, entry in _walk_fs_entries(fs):
+        name = entry.info.name
+        if not name.flags & pytsk3.TSK_FS_NAME_FLAG_UNALLOC or VIRTUAL_SKIP_RE.search(path):
+            continue
+        try:
+            addr = int(name.meta_addr)
+            if not addr or addr in seen:
                 continue
-            parsed = parse_fls_deleted(stdout_text)
+            file = fs.open_meta(inode=addr)
+            meta = file.info.meta
+            if not _deleted_regular(meta):
+                continue
+            seen.add(addr)
+            streams = [a.info for a in file if a.info.type == pytsk3.TSK_FS_ATTR_TYPE_NTFS_DATA]
+            if not streams:
+                yield str(addr), path, file, meta.size, ()
+            for attr in streams:
+                stream = attr.name.decode(errors="replace") if attr.name else ""
+                source = f"{path}:{stream}" if stream else path
+                yield f"{addr}-{attr.type}-{attr.id}", source, file, attr.size, (attr.type, attr.id)
+        except (OSError, RuntimeError, ValueError):
+            continue
+
+
+def _record_recovery(dest, custody, method, inode, source, partition, sectors, confidence,
+                     reason, verified, scope=None):
+    health = inspect_file_health(dest)
+    details = dict(source_method=method, source_inode=inode, source_path=source,
+                   partition=partition, recovery_confidence=confidence, recovery_reason=reason,
+                   allocation_verified=verified, carving_scope=scope)
+    hashes = custody.hash_and_log(dest, action="recover_file", file_health=health["status"], **details)
+    return dict(path=str(dest), health=health, sector_info=sectors, **details, **hashes)
+
+
+def _metadata_confidence(region, runs, sectors, size, expected):
+    verified = bool(region.verified and runs and all(region.contains(*r) for r in runs))
+    if expected is not None and size != expected:
+        return "ambiguous", "Ukuran hasil berbeda dari metadata.", verified
+    if sectors["source"] == "ntfs_mft_resident":
+        return "supported", "Isi tersimpan langsung dalam entri MFT terhapus.", False
+    if not verified:
+        reason = ("Rentang data bertumpang tindih dengan blok yang dialokasikan."
+                  if region.verified and runs else "Alokasi blok tidak dapat dikonfirmasi.")
+        return "ambiguous", reason, False
+    if region.method == "fat" and size > region.cluster_size:
+        return "ambiguous", "Rantai FAT sudah bebas. Urutan beberapa cluster merupakan perkiraan.", True
+    return "supported", "Metadata terhapus menunjuk ke ruang bebas. Isi asli belum dibandingkan.", True
+
+
+def _recover_deleted_metadata(ctx, custody, regions, recovered_dir, work_dir):
+    fls, icat = shutil.which("fls"), shutil.which("icat")
+    engine = "fls_icat" if fls and icat else "pytsk3_fallback"
+    items, empty = [], []
+    reallocated = virtual = 0
+    partitions = [r for r in regions if r.part.get("fstype")]
+    if not partitions:
+        engine = "none"
+        custody.append("detect_metadata_skip", ctx.image_path, reason="no recognized filesystem")
+    elif engine == "pytsk3_fallback":
+        custody.append("detect_fallback", ctx.image_path, stage="metadata_recovery", reason="fls/icat unavailable")
+
+    with TemporaryDirectory(dir=work_dir, prefix="icat_") as scratch:
+        temp = Path(scratch) / "file.bin"
+        for region in partitions:
+            part = region.part
+            label = _part_label(part)
             try:
                 fs = ctx.open_fs(part)
             except OSError:
                 fs = None
-            skipped_reallocated += parsed["skipped_reallocated"]
-            skipped_virtual += parsed["skipped_virtual"]
+            tool_args = ["-b", str(part.get("sector_size", 512)), "-o", str(part["start_sector"]), ctx.image_path]
+            cli = bool(fls and icat)
+            if cli:
+                cli, stdout = _run_tool([fls, "-r", "-d", "-p", *tool_args], custody, ctx.image_path)
+            if cli:
+                parsed = parse_fls_deleted(stdout)
+                reallocated += parsed["skipped_reallocated"]
+                virtual += parsed["skipped_virtual"]
+                candidates = ((c["inode"], c["path"], None, None, ()) for c in parsed["entries"])
+            elif fs:
+                candidates = _deleted_streams(fs)
+                engine = "pytsk3_fallback"
+            else:
+                continue
 
-            for cand in parsed["entries"]:
-                inode = cand["inode"]
-                rel_path = cand["path"]
-                tmp_file = tmp_dir / f"{part_label}_{inode.replace('-', '_')}.bin"
-                # Coba `icat -r` (mode recovery), fallback tanpa `-r` jika returncode gagal
-                ok_cat, _ = _run_tool(
-                    [icat_bin, "-r", "-o", start_sector, ctx.image_path, inode],
-                    custody,
-                    ctx.image_path,
-                    stdout_path=tmp_file,
-                    binary_stdout=True,
-                )
-                if not ok_cat or not tmp_file.exists() or tmp_file.stat().st_size == 0:
-                    ok_cat, _ = _run_tool(
-                        [icat_bin, "-o", start_sector, ctx.image_path, inode],
-                        custody,
-                        ctx.image_path,
-                        stdout_path=tmp_file,
-                        binary_stdout=True,
-                    )
-                if not tmp_file.exists() or tmp_file.stat().st_size == 0:
-                    tmp_file.unlink(missing_ok=True)
-                    zero_byte_entries.append({"partition": part_label, "inode": inode, "path": rel_path})
+            for inode, source, file, expected, stream in candidates:
+                if cli:
+                    addr, *attr_id = map(int, inode.split("-"))
+                    orphan = source.lstrip("/").lower().startswith("$orphanfiles/")
+                    try:
+                        entry = fs.open_meta(inode=addr) if fs else None
+                        if entry:
+                            meta = entry.info.meta
+                            if not _deleted_regular(meta):
+                                reallocated += 1
+                                continue
+                            expected = next((a.info.size for a in entry if [a.info.type, a.info.id] == attr_id),
+                                            meta.size) if attr_id else meta.size
+                        elif orphan:
+                            virtual += 1
+                            continue
+                    except (OSError, RuntimeError, OverflowError):
+                        if orphan:
+                            virtual += 1
+                            continue
+                    for mode in (["-r"], []):
+                        ok, _ = _run_tool([icat, *mode, *tool_args, inode], custody, ctx.image_path,
+                                          stdout_path=temp, binary_stdout=True)
+                        if ok and temp.stat().st_size:
+                            break
+                    if not ok:
+                        temp.unlink(missing_ok=True)
+                else:
+                    with temp.open("wb") as out:
+                        try:
+                            limit = min(expected, MAX_RECOVER_BYTES)
+                            while out.tell() < limit:
+                                chunk = file.read_random(out.tell(), min(1 << 20, limit - out.tell()), *stream)
+                                if not chunk:
+                                    break
+                                out.write(chunk)
+                        except (OSError, RuntimeError):
+                            pass
+                if not temp.exists() or not temp.stat().st_size:
+                    empty.append({"partition": label, "inode": inode, "path": source})
                     continue
-
-                part_dest_dir = icat_base / part_label
-                safe_rel = _safe_rel_path(rel_path, fallback_name=f"inode_{inode}")
-                dest = _unique_dest(part_dest_dir, safe_rel, inode)
+                dest = _unique_dest(recovered_dir / "icat" / label, _safe_rel_path(source), inode)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(tmp_file), str(dest))
-
-                health = inspect_file_health(dest)
-                hashes = custody.hash_and_log(
-                    str(dest),
-                    action="recover_file",
-                    source_method="icat",
-                    source_inode=inode,
-                    source_path=rel_path,
-                    partition=part_label,
-                    file_health=health["status"],
-                )
-                items.append(
-                    {
-                        "path": str(dest),
-                        "source_path": rel_path,
-                        "partition": part_label,
-                        "source_method": "icat",
-                        "sector_info": _metadata_sector_info(fs, part, inode, hashes["size"]),
-                        "source_inode": inode,
-                        "size": hashes["size"],
-                        "md5": hashes["md5"],
-                        "sha1": hashes["sha1"],
-                        "sha256": hashes["sha256"],
-                        "health": health,
-                    }
-                )
-    else:
-        # Fallback read-only via pytsk3 bila binary fls/icat tidak tersedia di PATH
-        engine = "pytsk3_fallback"
-        custody.append(
-            "detect_fallback",
-            ctx.image_path,
-            stage="metadata_recovery",
-            reason="fls/icat not found in PATH; using pytsk3 read-only fallback",
-        )
-        if pytsk3 is not None:
-            for part in partitions:
-                part_label = _part_label(part)
-                try:
-                    fs = ctx.open_fs(part)
-                except (IOError, OSError):
-                    continue
-                seen_inodes: set[str] = set()
-                for full, entry in _walk_fs_entries(fs):
-                    meta = entry.info.meta
-                    if meta is None or meta.type != pytsk3.TSK_FS_META_TYPE_REG:
-                        continue
-                    name_flags = int(getattr(entry.info.name, "flags", 0) or 0)
-                    if not (name_flags & int(pytsk3.TSK_FS_NAME_FLAG_UNALLOC)):
-                        continue
-                    if VIRTUAL_SKIP_RE.search(full):
-                        skipped_virtual += 1
-                        continue
-                    meta_flags = int(getattr(meta, "flags", 0) or 0)
-                    if meta_flags & int(pytsk3.TSK_FS_META_FLAG_ALLOC):
-                        skipped_reallocated += 1
-                        continue
-                    inode = str(int(meta.addr))
-                    if inode in seen_inodes:
-                        continue
-                    seen_inodes.add(inode)
-
-                    data = _read_tsk_entry_bytes(entry)
-                    if not data:
-                        zero_byte_entries.append({"partition": part_label, "inode": inode, "path": full})
-                        continue
-
-                    part_dest_dir = icat_base / part_label
-                    safe_rel = _safe_rel_path(full, fallback_name=f"inode_{inode}")
-                    dest = _unique_dest(part_dest_dir, safe_rel, inode)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(data)
-
-                    health = inspect_file_health(dest)
-                    hashes = custody.hash_and_log(
-                        str(dest),
-                        action="recover_file",
-                        source_method="pytsk3_deleted",
-                        source_inode=inode,
-                        source_path=full,
-                        partition=part_label,
-                        file_health=health["status"],
-                    )
-                    items.append(
-                        {
-                            "path": str(dest),
-                            "source_path": full,
-                            "partition": part_label,
-                            "source_method": "pytsk3_deleted",
-                            "sector_info": _metadata_sector_info(fs, part, inode, hashes["size"]),
-                            "source_inode": inode,
-                            "size": hashes["size"],
-                            "md5": hashes["md5"],
-                            "sha1": hashes["sha1"],
-                            "sha256": hashes["sha256"],
-                            "health": health,
-                        }
-                    )
-
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-    return {
-        "engine": engine,
-        "items": items,
-        "zero_byte_entries": zero_byte_entries,
-        "skipped_reallocated": skipped_reallocated,
-        "skipped_virtual": skipped_virtual,
-    }
+                shutil.move(temp, dest)
+                size = dest.stat().st_size
+                runs = []
+                sectors = _metadata_sector_info(fs, part, inode, size, runs)
+                confidence = _metadata_confidence(region, runs, sectors, size, expected)
+                items.append(_record_recovery(dest, custody, "icat" if cli else "pytsk3_deleted",
+                                              inode, source, label, sectors, *confidence))
+    return dict(engine=engine, items=items, zero_byte_entries=empty,
+                skipped_reallocated=reallocated, skipped_virtual=virtual)
 
 
 # --------------------------------------------------------------------------- #
 # Layer 2: Unallocated File Carving (PhotoRec /cmd + fallback signature carver)
 # --------------------------------------------------------------------------- #
-def _find_jpeg_end(buf: mmap.mmap | bytes, start: int, max_end: int) -> int | None:
+def _find_jpeg_end(buf: bytes, start: int, max_end: int) -> int | None:
     """Temukan akhir JPEG (EOI FF D9) sambil melewati panjang segmen header/EXIF."""
     pos = start + 2  # lewati SOI (FF D8)
     limit = min(len(buf), max_end)
@@ -708,33 +580,47 @@ def _find_jpeg_end(buf: mmap.mmap | bytes, start: int, max_end: int) -> int | No
     return None
 
 
+def _signature_windows(stream, ranges):
+    # Look ahead one file length, never across an allocated gap.
+    limit = MAX_CARVE_FILE_BYTES
+    for start, end in ranges:
+        for base in range(start, end, limit):
+            stream.seek(base)
+            length = min(end - base, 2 * limit)
+            data = stream.read(length)
+            if len(data) != length:
+                raise OSError("Pembacaan area carving tidak lengkap")
+            yield base, data
+
+
 def _python_signature_carve(
-    image_path: str, carve_dir: Path, sectors: dict[Path, dict] | None = None,
+    image_path: str, carve_dir: Path, sectors: dict[Path, dict] | None = None, ranges=None,
 ) -> list[Path]:
-    """Fallback read-only signature carver (JPEG, PNG, PDF, GIF, ZIP) jika PhotoRec belum terpasang."""
+    """Fallback read-only signature carver for JPEG, PNG, PDF, GIF and ZIP."""
     carve_dir.mkdir(parents=True, exist_ok=True)
     carved: list[Path] = []
-    file_size = os.path.getsize(image_path)
-    if file_size == 0:
-        return carved
+    if ranges is None:
+        ranges = [(0, os.path.getsize(image_path))]
 
     with open(image_path, "rb") as f:
-        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        for base, mm in _signature_windows(f, ranges):
+            file_size = len(mm)
+
             def _save(ext: str, offset: int, end: int) -> None:
                 length = end - offset
                 if length <= 0 or length > MAX_CARVE_FILE_BYTES:
                     return
-                out = carve_dir / f"carved_{offset:010d}.{ext}"
+                out = carve_dir / f"carved_{base + offset:010d}.{ext}"
                 out.write_bytes(mm[offset:end])
                 carved.append(out)
                 if sectors is not None:
-                    sectors[out] = _sector_info([(offset, length)], "python_carver_offset")
+                    sectors[out] = _sector_info([(base + offset, length)], "python_carver_offset")
 
             # 1) JPEG
             pos = 0
             while True:
                 idx = mm.find(b"\xff\xd8\xff", pos)
-                if idx == -1:
+                if idx == -1 or idx >= MAX_CARVE_FILE_BYTES:
                     break
                 if idx + 3 < file_size and mm[idx + 3] in (
                     0xE0, 0xE1, 0xE2, 0xDB, 0xC0, 0xC2, 0xEE, 0xFE
@@ -750,9 +636,19 @@ def _python_signature_carve(
             pos = 0
             while True:
                 idx = mm.find(b"%PDF-", pos)
-                if idx == -1:
+                if idx == -1 or idx >= MAX_CARVE_FILE_BYTES:
                     break
                 if idx + 7 < file_size and 0x31 <= mm[idx + 5] <= 0x32 and mm[idx + 6] == ord("."):
+                    # Linearized PDFs have an early %%EOF before the remaining pages.
+                    header = mm[idx:idx + 1024].split(b"endobj", 1)[0]
+                    hint = re.search(rb"/Linearized\s+1(?:\.0+)?\b[^>]*?/L\s+(\d{1,10})\b", header)
+                    if hint:
+                        end = idx + int(hint[1])
+                        if (idx + 8 < end <= min(file_size, idx + MAX_CARVE_FILE_BYTES)
+                                and mm[max(idx, end - 32):end].rstrip().endswith(b"%%EOF")):
+                            _save("pdf", idx, end)
+                            pos = end
+                            continue
                     eof = mm.find(b"%%EOF", idx + 5, min(file_size, idx + MAX_CARVE_FILE_BYTES))
                     if eof != -1:
                         end = eof + 5
@@ -769,7 +665,7 @@ def _python_signature_carve(
             pos = 0
             while True:
                 idx = mm.find(b"\x89PNG\r\n\x1a\n", pos)
-                if idx == -1:
+                if idx == -1 or idx >= MAX_CARVE_FILE_BYTES:
                     break
                 iend = mm.find(b"IEND\xaeB`\x82", idx + 8, min(file_size, idx + MAX_CARVE_FILE_BYTES))
                 if iend != -1:
@@ -784,7 +680,7 @@ def _python_signature_carve(
                 pos = 0
                 while True:
                     idx = mm.find(hdr, pos)
-                    if idx == -1:
+                    if idx == -1 or idx >= MAX_CARVE_FILE_BYTES:
                         break
                     trl = mm.find(b"\x00\x3b", idx + 6, min(file_size, idx + MAX_CARVE_FILE_BYTES))
                     if trl != -1:
@@ -798,7 +694,7 @@ def _python_signature_carve(
             pos = 0
             while True:
                 idx = mm.find(b"PK\x03\x04", pos)
-                if idx == -1:
+                if idx == -1 or idx >= MAX_CARVE_FILE_BYTES:
                     break
                 eocd = mm.find(b"PK\x05\x06", idx + 4, min(file_size, idx + MAX_CARVE_FILE_BYTES))
                 if eocd != -1 and eocd + 22 <= file_size:
@@ -813,112 +709,97 @@ def _python_signature_carve(
     return carved
 
 
-def _carve_unallocated(
-    ctx: EvidenceContext,
-    custody: CustodyLog,
-    partitions: list[dict[str, Any]],
-    recovered_dir: Path,
-    work_dir: Path,
-    active_hashes: set[str],
-) -> dict[str, Any]:
-    """Jalankan PhotoRec (atau fallback signature carver) lalu saring file aktif & duplikat."""
-    photorec_bin = shutil.which("photorec")
-    carve_work = work_dir / "photorec_raw"
-    shutil.rmtree(carve_work, ignore_errors=True)
-    carve_work.mkdir(parents=True, exist_ok=True)
+def _scan_view(ctx, region: ScanRegion, work, custody, photorec):
+    path = work / "view.dd"
+    region.write_view(ctx.img, path)
+    extents = {}
+    sector_size = region.part.get("sector_size", 512)
+    if photorec:
+        options = ["partition_none"]
+        if (region.part.get("fstype") or "").startswith("EXT"):
+            options += ["options", "mode_ext2"]
+        # Zero-filled areas can trigger false Dovecot hits and hide nearby files.
+        options += ["fileopt", "everything", "enable", "dovecot", "disable", "search"]
+        ok, _ = _run_tool([photorec, "/d", str((work / "recup").resolve()), "/cmd",
+                           str(path.resolve()), ",".join(options)], custody, ctx.image_path, cwd=work)
+        if ok and any(work.glob("recup.*/report.xml")):
+            sectors = _photorec_sectors(work, extents, sector_size)
+            files = sorted(p for p in work.glob("recup.*/*")
+                           if p.is_file() and not p.is_symlink() and p.name != "report.xml")
+            return "photorec", files, sectors, extents
+    custody.append("detect_fallback", ctx.image_path, stage="carving",
+                   reason="PhotoRec failed" if photorec else "PhotoRec unavailable")
+    sectors = {}
+    files = _python_signature_carve(str(path), work / "python", sectors, region.ranges)
+    for file in files:
+        extents[file] = [(sectors[file]["byte_offset"], file.stat().st_size)]
+        sectors[file] = _sector_info(extents[file], "python_carver_offset", sector_size)
+    return "python_carver", files, sectors, extents
 
-    raw_candidates: list[Path] = []
 
-    if photorec_bin:
-        engine = "photorec"
-        source_method = "photorec"
-        has_ext = any((p.get("fstype") or "").upper().startswith("EXT") for p in partitions)
-        cmd_parts = ["partition_none"]
-        if has_ext:
-            cmd_parts.extend(["options", "mode_ext2"])
-        cmd_parts.extend(["fileopt", "everything", "enable", "search"])
-        cmd_seq = ",".join(cmd_parts)
-        prefix_dir = (carve_work / "recup").resolve()
-        abs_image = os.path.abspath(ctx.image_path)
-        _run_tool(
-            [photorec_bin, "/d", str(prefix_dir), "/cmd", abs_image, cmd_seq],
-            custody,
-            ctx.image_path,
-            cwd=carve_work,
-        )
-        sectors = _photorec_sectors(carve_work)
-        for p in sorted(carve_work.rglob("*")):
-            if not p.is_file():
-                continue
-            if p.name == "report.xml" or p.stat().st_size == 0:
-                continue
-            raw_candidates.append(p)
-    else:
-        engine = "python_carver_fallback"
-        source_method = "python_carver"
-        custody.append(
-            "detect_fallback",
-            ctx.image_path,
-            stage="carving",
-            reason="photorec not found in PATH; using read-only Python signature carver",
-        )
-        sectors = {}
-        raw_candidates = _python_signature_carve(ctx.image_path, carve_work, sectors)
+def _matches_source(img, candidate, region, runs):
+    # Check every run against both the allocation map and the original bytes.
+    if not runs or sum(n for _, n in runs) != candidate.stat().st_size:
+        return False
+    with candidate.open("rb") as stream:
+        for offset, size in runs:
+            if not region.contains(offset, size):
+                return False
+            while size:
+                n = min(size, 1 << 20)
+                if stream.read(n) != img.read(offset, n):
+                    return False
+                offset += n
+                size -= n
+    return True
 
-    out_carve_dir = recovered_dir / "photorec"
-    items: list[dict[str, Any]] = []
-    seen_carved_hashes: set[str] = set()
-    skipped_active = 0
-    skipped_duplicate = 0
 
-    for cand in raw_candidates:
-        h = hash_file(cand)
-        sha = str(h["sha256"])
-        if sha in active_hashes:
-            skipped_active += 1
-            continue
-        if sha in seen_carved_hashes:
-            skipped_duplicate += 1
-            continue
-        seen_carved_hashes.add(sha)
-
-        dest = _unique_dest(out_carve_dir, _safe_rel_path(cand.name), sha[:8])
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(cand, dest)
-
-        health = inspect_file_health(dest)
-        hashes = custody.hash_and_log(
-            str(dest),
-            action="recover_file",
-            source_method=source_method,
-            source_inode="unallocated",
-            source_path=cand.name,
-            partition="unallocated",
-            file_health=health["status"],
-        )
-        items.append(
-            {
-                "path": str(dest),
-                "source_path": cand.name,
-                "partition": "unallocated",
-                "source_method": source_method,
-                "sector_info": sectors.get(cand) or _unknown_sector("Unallocated space (sector unavailable)"),
-                "source_inode": "unallocated",
-                "size": hashes["size"],
-                "md5": hashes["md5"],
-                "sha1": hashes["sha1"],
-                "sha256": hashes["sha256"],
-                "health": health,
-            }
-        )
-
-    shutil.rmtree(carve_work, ignore_errors=True)
-    return {
-        "engine": engine,
-        "items": items,
-        "skipped_active": skipped_active,
-        "skipped_duplicate": skipped_duplicate,
-    }
+def _carve_unallocated(ctx, custody, regions, recovered_dir, work_dir, active_hashes):
+    photorec = shutil.which("photorec")
+    items, scans = [], []
+    seen = set()
+    for region in regions:
+        label = _part_label(region.part)
+        scan = dict(partition=label, carving_scope=region.scope, allocation_method=region.method,
+                    reason=region.reason, scanned_bytes=sum(b-a for a, b in region.ranges),
+                    engine="none", skipped_active=0, skipped_duplicate=0, skipped_range=0, skipped_empty=0)
+        scans.append(scan)
+        if region.ranges:
+            with TemporaryDirectory(prefix="carve_", dir=work_dir) as tmp:
+                method, candidates, sectors, runs = _scan_view(ctx, region, Path(tmp), custody, photorec)
+                scan["engine"] = method
+                for cand in candidates:
+                    with cand.open("rb") as stream:
+                        if not any(chunk.count(0) != len(chunk) for chunk in iter(lambda: stream.read(1 << 20), b"")):
+                            scan["skipped_empty"] += 1
+                            continue
+                    if not _matches_source(ctx.img, cand, region, runs.get(cand)):
+                        scan["skipped_range"] += 1
+                        continue
+                    sha = hash_file(cand)["sha256"]
+                    if sha in active_hashes:
+                        scan["skipped_active"] += 1
+                        continue
+                    if sha in seen:
+                        scan["skipped_duplicate"] += 1
+                        continue
+                    seen.add(sha)
+                    dest = _unique_dest(recovered_dir / "photorec", _safe_rel_path(cand.name), sha[:8])
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(cand, dest)
+                    reason = ("Signature dan byte cocok di ruang bebas. Nama dan status hapus tidak diketahui."
+                              if region.verified else "Cakupan seluruh partisi. Status alokasi tidak diketahui.")
+                    items.append(_record_recovery(
+                        dest, custody, method, "unallocated" if region.verified else "unknown",
+                        cand.name, label, sectors[cand], "candidate" if region.verified else "ambiguous",
+                        reason, region.verified, region.scope))
+        custody.append("detect_carving", ctx.image_path, **scan)
+    engines = {s["engine"] for s in scans} - {"none"}
+    if "python_carver" in engines:
+        engines.remove("python_carver")
+        engines.add("python_carver_fallback")
+    engine = ", ".join(sorted(engines)) or "none"
+    return dict(engine=engine, items=items, scans=scans)
 
 
 # --------------------------------------------------------------------------- #
@@ -940,6 +821,7 @@ def run_detect(
             "recovered_count": int,
             "unique_sha256_count": int,
             "counts": dict,
+            "carving_scans": list,
             "summary_json": Path,
         }
     """
@@ -957,14 +839,15 @@ def run_detect(
     )
 
     # 1) Kumpulkan hash file aktif (read-only) untuk menyaring false positive dari carving
-    active_hashes = _collect_active_hashes(ctx, partitions)
+    regions = scan_regions(ctx, _run_tool, custody, work_dir)
+    active_hashes = _collect_active_hashes(ctx, partitions) if any(r.ranges for r in regions) else set()
 
     # 2) Layer 1: Metadata deleted file recovery (fls -d + icat / fallback pytsk3)
-    meta_res = _recover_deleted_metadata(ctx, custody, partitions, recovered_dir, work_dir)
+    meta_res = _recover_deleted_metadata(ctx, custody, regions, recovered_dir, work_dir)
 
     # 3) Layer 2: Unallocated space carving (PhotoRec / fallback signature carver)
-    # Tetap berjalan meskipun tidak ada partisi valid (mis. boot sector/filesystem rusak!)
-    carve_res = _carve_unallocated(ctx, custody, partitions, recovered_dir, work_dir, active_hashes)
+    # Setiap partisi memakai peta alokasi sendiri atau fallback yang dicatat.
+    carve_res = _carve_unallocated(ctx, custody, regions, recovered_dir, work_dir, active_hashes)
 
     all_items = meta_res["items"] + carve_res["items"]
     unique_hashes = {item["sha256"] for item in all_items}
@@ -981,8 +864,9 @@ def run_detect(
         "zero_byte_metadata_skipped": len(meta_res["zero_byte_entries"]),
         "reallocated_skipped": meta_res["skipped_reallocated"],
         "virtual_skipped": meta_res["skipped_virtual"],
-        "carved_active_skipped": carve_res["skipped_active"],
-        "carved_duplicate_skipped": carve_res["skipped_duplicate"],
+        "ambiguous": sum(i["recovery_confidence"] == "ambiguous" for i in all_items),
+        **{f"carved_{key}_skipped": sum(s[f"skipped_{key}"] for s in carve_res["scans"])
+           for key in ("active", "duplicate", "range", "empty")},
         "health_breakdown": health_counts,
     }
 
@@ -992,6 +876,7 @@ def run_detect(
         "partitions": [_part_label(p) for p in partitions],
         "metadata_engine": meta_res["engine"],
         "carving_engine": carve_res["engine"],
+        "carving_scans": carve_res["scans"],
         "counts": counts,
         "zero_byte_metadata_entries": meta_res["zero_byte_entries"],
         "recovered_files": all_items,
@@ -1022,6 +907,7 @@ def run_detect(
         "recovered_count": len(all_items),
         "unique_sha256_count": len(unique_hashes),
         "counts": counts,
+        "carving_scans": carve_res["scans"],
         "summary_json": summary_path,
     }
 

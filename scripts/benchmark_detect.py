@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Benchmark & skrip latihan Modul 4 Detect (Person C).
 
-Tiga mode latihan untuk mencegah ketergantungan pada satu skenario uji saja:
+Empat mode latihan:
   1. `--suite teammate`    : Uji 4 image rekan di `test_data/` vs `test_data/answer_key.csv`.
   2. `--suite unseen-hard` : Buat & uji 3 disk image unseen baru TANPA root:
                              (a) FAT32 subfolder dalam + nama berspasi + JPEG terpotong,
@@ -10,6 +10,7 @@ Tiga mode latihan untuk mencegah ketergantungan pada satu skenario uji saja:
   3. `--suite dftt11`      : Unduh (opsional, butuh internet) & uji dataset publik
                              DFTT #11 (Basic Data Carving FAT32 - Brian Carrier)
                              terhadap kunci jawaban MD5 resminya.
+  4. `--suite demo`        : Cocokkan hasil dengan kunci eksternal kedua image demo.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ if str(ROOT) not in sys.path:
 from disktriage.collect import EvidenceContext
 from disktriage.detect import run_detect
 from disktriage.protect import CustodyLog, verify_chain
+from scripts.generate_recovery_demo import FAT, KEY, RAW, pdf, picture
 
 DFTT11_URL = "https://downloads.sourceforge.net/project/dftt/11-carve-fat/11-carve-fat.zip"
 DFTT11_ANSWER_KEY = {
@@ -50,37 +52,6 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _make_jpeg(tag: bytes) -> bytes:
-    return (
-        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-        b"\xff\xdb\x00C\x00" + b"\x10" * 64 +
-        b"\xff\xc0\x00\x0b\x08\x00\x01\x00\x01\x01\x01\x11\x00"
-        b"\xff\xda\x00\x08\x01\x01\x00\x00?\x00\xd2\xcf\x20"
-        + tag * 96 +
-        b"\xff\xd9"
-    )
-
-
-def _make_pdf(label: str) -> bytes:
-    return (
-        f"%PDF-1.4\n% {label}\n"
-        f"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
-        f"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-        f"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n"
-        f"xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n"
-        f"trailer << /Size 4 /Root 1 0 R >>\nstartxref\n120\n%%EOF\n"
-    ).encode("utf-8")
-
-
-def _make_png() -> bytes:
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
-        b"\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U"
-        b"\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
-
-
 def _eval_image(image_path: Path, expected: list[dict[str, str]], hash_field: str = "sha256") -> dict:
     before_sha = hashlib.sha256(image_path.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix="detect_bench_") as tmp:
@@ -89,7 +60,8 @@ def _eval_image(image_path: Path, expected: list[dict[str, str]], hash_field: st
         ctx = EvidenceContext(str(image_path))
         res = run_detect(ctx, custody, tmp_dir / "out", tmp_dir / "work")
         summary = json.loads(Path(res["summary_json"]).read_text(encoding="utf-8"))
-        chain_ok = verify_chain(custody.path).valid
+        chain = verify_chain(custody.path)
+        chain_ok = chain.valid and chain.entries > 0
 
     after_sha = hashlib.sha256(image_path.read_bytes()).hexdigest()
     integrity_ok = before_sha == after_sha
@@ -131,7 +103,36 @@ def _eval_image(image_path: Path, expected: list[dict[str, str]], hash_field: st
         mark = "PASS" if d["found"] else "MISS"
         extra = f"via {d['methods']} health={d['health']}" if d["found"] else "not recovered"
         print(f"    [{mark}] {d['name']:<35} {extra}")
-    return {"matched": matched, "total": total, "integrity_ok": integrity_ok, "chain_ok": chain_ok}
+    return {"matched": matched, "total": total, "integrity_ok": integrity_ok, "chain_ok": chain_ok,
+            "files": summary["recovered_files"]}
+
+
+def run_demo_suite(folder: Path) -> int:
+    with (folder / KEY).open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    passed = True
+    for image in (FAT, RAW):
+        targets = [r for r in rows if r["image"] == image]
+        expected = [{"name": r["name"], "hash": r["sha256"]} for r in targets
+                    if r["deleted"] == "1" and r["condition"] == "intact"]
+        result = _eval_image(folder / image, expected)
+        passed &= result["integrity_ok"] and result["chain_ok"]
+        passed &= result["matched"] == len(expected) == (6 if image == FAT else 4)
+        for row in targets:
+            start = int(row["offset_bytes"])
+            hits = [f for f in result["files"] if f["sha256"] == row["sha256"]]
+            if row["deleted"] == "0":
+                end = start + int(row["size"])
+                overlaps = any(start <= (f["sector_info"]["byte_offset"] or 0) < end for f in result["files"])
+                print(f'  Kontrol aktif {row["name"]}: {"GAGAL" if hits or overlaps else "OK"}')
+                passed &= not (hits or overlaps)
+            elif row["condition"] == "truncated":
+                print(f'  Sampel terpotong {row["name"]}: {"hash cocok" if hits else "tidak pulih persis"}')
+            else:
+                passed &= all(f["sector_info"]["byte_offset"] == start for f in hits)
+                if image == FAT:
+                    passed &= any(f["source_method"] in ("icat", "pytsk3_deleted") for f in hits)
+    return 0 if passed else 1
 
 
 def run_teammate_suite(test_data_dir: Path) -> int:
@@ -205,10 +206,10 @@ def run_unseen_hard_suite() -> int:
         src.mkdir()
 
         f_txt = b"Laporan rahasia keuangan Q4 2026 - akun 8810-4421.\n"
-        f_jpg = _make_jpeg(b"UNSEEN_HOLIDAY_BEACH_")
-        f_pdf = _make_pdf("UNSEEN_Q4_FINANCE_REPORT")
-        f_png = _make_png()
-        f_cut_jpg = _make_jpeg(b"TRUNCATED_EVIDENCE_")[:-15]  # sengaja dipotong tanpa FF D9!
+        f_jpg = picture("UNSEEN_HOLIDAY_BEACH", "JPEG")
+        f_pdf = pdf("UNSEEN_Q4_FINANCE_REPORT")
+        f_png = picture("Latihan MBR", "PNG")
+        f_cut_jpg = picture("TRUNCATED_EVIDENCE", "JPEG")[:-15]
         f_active = b"File aktif biasa - tidak boleh dianggap file terhapus.\n"
 
         (src / "memo alpha.txt").write_bytes(f_txt)
@@ -325,13 +326,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Benchmark & latihan akurasi Modul Detect")
     parser.add_argument(
         "--suite",
-        choices=("teammate", "unseen-hard", "dftt11"),
+        choices=("teammate", "unseen-hard", "dftt11", "demo"),
         default="unseen-hard",
         help="Pilih suite pengujian",
     )
     parser.add_argument("--test-data", default="test_data", help="Folder test_data rekan")
     args = parser.parse_args()
 
+    if args.suite == "demo":
+        return run_demo_suite(ROOT / args.test_data)
     if args.suite == "teammate":
         return run_teammate_suite(ROOT / args.test_data)
     if args.suite == "unseen-hard":

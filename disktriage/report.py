@@ -288,11 +288,21 @@ def _section_recovery(data: dict[str, Any], findings: dict[str, Any]) -> list:
         nsrl_text = "NSRL tidak dimuat - tidak ada file yang disaring sebagai known-good."
     summary = (
         f'Engine metadata: {ds.get("metadata_engine", "-")} | engine carving: {ds.get("carving_engine", "-")}. '
-        f'Total file pulihan: {findings["total_recovered"]} | SHA-256 unik: {findings["unique_sha256"]} | '
-        f'known-good dibuang: {len(findings["known_good"])} | barang bukti tersisa: {len(findings["evidence"])}. '
+        f'Hasil sebelum deduplikasi: {findings["total_recovered"]} | SHA-256 unik: {findings["unique_sha256"]} | '
+        f'known-good: {len(findings["known_good"])} | perlu diperiksa: {len(findings["evidence"])}. '
         f"{nsrl_text}"
     )
     story: list = [Paragraph("2. Hasil Pemulihan File &amp; Filter NSRL", H2), Paragraph(escape(summary), BODY)]
+    ambiguous = ds.get("counts", {}).get("ambiguous")
+    if ambiguous is not None:
+        story.append(_p(f"Hasil ambigu sebelum deduplikasi: {ambiguous}. "
+                        "Lolos pemeriksaan format tidak menjamin isi identik dengan file asli.", BODY))
+    for scan in ds.get("carving_scans", []):
+        if scan["carving_scope"] == "unallocated":
+            scope = f'ruang bebas ({scan["allocation_method"]}), {scan["scanned_bytes"]:,} byte.'
+        else:
+            scope = f'seluruh partisi. {scan["reason"]}. Hasil dapat mencakup data aktif.'
+        story.append(_p(f'Carving {scan["partition"]}: {scope}', BODY))
     story.append(Spacer(1, 2 * mm))
 
     rows: list = [["#", "Nama file", "Metode", "Inode / Sektor", "Ukuran", "SHA-256", "Keutuhan"]]
@@ -307,11 +317,28 @@ def _section_recovery(data: dict[str, Any], findings: dict[str, Any]) -> list:
     story.append(_table(rows, [8 * mm, 30 * mm, 22 * mm, 32 * mm, 16 * mm, 46 * mm, PAGE_WIDTH - 154 * mm]))
 
     if findings["known_good"]:
-        story.append(Paragraph("File known-good yang dibuang (cocok NSRL)", H4))
+        story.append(Paragraph("File known-good yang cocok dengan NSRL", H4))
         krows: list = [["Nama file", "Metode", "MD5", "SHA-1"]]
         for g in findings["known_good"]:
             krows.append([_p(g["name"]), _p(", ".join(g["methods"])), _p(g["md5"], MONO), _p(g["sha1"], MONO)])
         story.append(_table(krows, [40 * mm, 30 * mm, 50 * mm, PAGE_WIDTH - 120 * mm]))
+    # The same SHA-256 can come from a deleted inode and an independent carve.
+    details = [["File dan metode", "Kepastian pemulihan", "Pemeriksaan format"]]
+    labels = {"supported": "Didukung metadata", "candidate": "Kandidat carving", "ambiguous": "Ambigu"}
+    for item in ds.get("recovered_files", []):
+        if not item.get("recovery_confidence"):
+            continue
+        health = item["health"]
+        checks = ", ".join(health.get("checks", []))
+        kind = health.get("detected_type", "").upper()
+        details.append([
+            _p(f'{Path(item["path"]).name} ({item["partition"]}, {item["source_method"]})'),
+            _p(f'{labels.get(item["recovery_confidence"], "Belum dinilai")}. {item["recovery_reason"]}'),
+            _p((f"{kind} · " if kind else "") + health["detail"] + (f" Lolos: {checks}." if checks else "")),
+        ])
+    if len(details) > 1:
+        story.append(Paragraph("Dasar penilaian per hasil pemulihan", H4))
+        story.append(_table(details, [42 * mm, 67 * mm, PAGE_WIDTH - 109 * mm]))
     return story
 
 

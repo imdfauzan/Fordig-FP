@@ -139,10 +139,25 @@
         <div id="recoverySummary"></div>
       </div>
       <div id="files" role="tabpanel" hidden>
+        <p id="scanNote" hidden></p>
         <div class="filters">
           <label>Klasifikasi NSRL<select id="classify"><option value="all">Semua file</option><option value="evidence">Barang bukti</option><option value="known_good">Known-good</option></select></label>
+          <label>Keutuhan format<select id="fileHealth">
+            <option value="all">Semua kondisi</option>
+            <option value="intact">Lolos pemeriksaan</option>
+            <option value="damaged">Indikasi kerusakan</option>
+            <option value="unknown">Belum terverifikasi</option>
+          </select></label>
+          <label>Kepastian pemulihan<select id="confidence">
+            <option value="all">Semua tingkat</option>
+            <option value="supported">Didukung metadata</option>
+            <option value="candidate">Kandidat carving</option>
+            <option value="ambiguous">Ambigu</option>
+            <option value="unknown">Belum dinilai</option>
+          </select></label>
           <label>Cari file<input type="search" id="fileSearch" placeholder="Nama, SHA-256, sektor, offset"></label>
         </div>
+        <small id="fileMatches" role="status"></small>
         <div id="recovered"></div>
       </div>
       <div id="timeline" role="tabpanel" hidden>

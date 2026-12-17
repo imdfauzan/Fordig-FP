@@ -36,6 +36,7 @@ from disktriage.detect import (
 )
 from disktriage.protect import CustodyLog, hash_directory, verify_chain
 from run_all import run_pipeline
+from scripts.generate_recovery_demo import pdf
 
 try:
     import pytsk3
@@ -65,15 +66,7 @@ def _make_sample_jpeg(tag: bytes = b"TEST_JPEG_DATA") -> bytes:
 
 
 def _make_sample_pdf(marker: str = "FORENSIC_TEST") -> bytes:
-    return (
-        f"%PDF-1.4\n"
-        f"% {marker}\n"
-        f"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
-        f"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-        f"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n"
-        f"xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n"
-        f"trailer << /Size 4 /Root 1 0 R >>\nstartxref\n120\n%%EOF\n"
-    ).encode("utf-8")
+    return pdf(marker)
 
 
 def _make_sample_png() -> bytes:
@@ -103,12 +96,13 @@ def test_parse_fls_deleted_filters_dirs_virtual_and_realloc() -> None:
         "r/r * 0:\tzero_inode_corrupt.bin\n"
         "d/d * 10:\tdeleted_folder\n"
         "v/v * 99:\t$OrphanFiles\n"
+        "r/r * 101:\t$MFT\n"
         "r/r * 100:\t$OrphanFiles/orphan.bin\n"
         "r/r * 5:\tduplicate_inode_entry.txt\n"
     )
     parsed = parse_fls_deleted(sample)
     inodes = [e["inode"] for e in parsed["entries"]]
-    assert inodes == ["5", "42-128-1"]
+    assert inodes == ["5", "42-128-1", "100"]
     assert parsed["entries"][1]["path"] == "docs/deleted_report.pdf"
     assert parsed["skipped_reallocated"] == 1
     assert parsed["skipped_virtual"] == 1
@@ -408,16 +402,19 @@ def test_cli_branches_fls_icat_and_photorec(tmp_path: Path, monkeypatch: pytest.
         "prefix = pathlib.Path(sys.argv[d_idx + 1])\n"
         "out_dir = pathlib.Path(str(prefix) + '.1')\n"
         "out_dir.mkdir(parents=True, exist_ok=True)\n"
-        "(out_dir / 'report.xml').write_text('<report/>')\n"
+        "(out_dir / 'report.xml').write_text('<dfxml><fileobject><filename>f0000100.pdf</filename>'"
+        "'<byte_run img_offset=\"1048576\" len=\"512\"/></fileobject></dfxml>')\n"
         "(out_dir / 'f0000100.pdf').write_bytes(b'%PDF-1.4\\n% carved\\n%%EOF\\n')\n",
     )
 
     # Buat fake EvidenceContext dengan 1 partisi EXT4 (menguji mode_ext2 + start_sector=2048)
     dummy_img = tmp_path / "dummy.img"
-    dummy_img.write_bytes(b"\x00" * 4096)
+    dummy_img.write_bytes(bytes(1048576) + b"%PDF-1.4\n% carved\n%%EOF\n" + bytes(4096))
+    monkeypatch.setattr(shutil, "which", lambda tool: str(fake_bin / tool) if (fake_bin / tool).exists() else None)
     dummy_img.chmod(0o444)
 
     class FakeCtx:
+        img = pytsk3.Img_Info(str(dummy_img))
         image_path = str(dummy_img)
         partitions = [{"index": 2, "desc": "Linux", "start_sector": 2048, "offset_bytes": 1048576, "fstype": "EXT4"}]
 
@@ -438,12 +435,16 @@ def test_cli_branches_fls_icat_and_photorec(tmp_path: Path, monkeypatch: pytest.
     assert summary["counts"]["recovered_carved"] == 1
     assert summary["counts"]["reallocated_skipped"] == 1
     assert summary["counts"]["zero_byte_metadata_skipped"] == 1
-    assert all(i["sector_info"]["source"] == "unavailable" for i in summary["recovered_files"])
+    assert summary["recovered_files"][0]["sector_info"]["source"] == "unavailable"
+    carved = summary["recovered_files"][1]
+    assert carved["sector_info"]["byte_offset"] == 1048576
+    assert carved["carving_scope"] == "whole_partition_fallback"
+    assert not carved["allocation_verified"]
     assert verify_chain(custody.path).valid
     custody_text = (tmp_path / "custody.jsonl").read_text(encoding="utf-8")
     assert '"source_method": "icat"' in custody_text
     assert '"source_method": "photorec"' in custody_text
     assert '"source_inode": "42"' in custody_text
-    assert '"source_inode": "unallocated"' in custody_text
+    assert '"source_inode": "unknown"' in custody_text
     assert "mode_ext2" in custody_text
 

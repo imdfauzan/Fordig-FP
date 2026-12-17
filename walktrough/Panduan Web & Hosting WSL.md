@@ -28,7 +28,7 @@ Untuk sesi berikutnya cukup aktifkan `.venv` dan jalankan `python web_app.py`. P
 
 ## 2. Coba di browser Windows
 
-1. Buka [halaman lokal](http://127.0.0.1:8000/). Kosongkan API Base URL dan token untuk mode lokal tanpa autentikasi. Jika pengaturan lama masih tersimpan, buka ikon roda gigi, hapus kedua nilai dan simpan.
+1. Buka [halaman lokal](http://127.0.0.1:8000/) yang disajikan oleh FastAPI. Pada localhost dan alamat loopback, web memakai API dari alamat dan port yang sama. Untuk demo lokal tanpa token, jalankan server terbatas ke loopback dan pastikan tunnel ditutup.
 2. Periksa **API Online** dan daftar engine di Pengaturan. [Health](http://127.0.0.1:8000/api/health) menampilkan ketersediaan alat dan batas unggahan. Jika PhotoRec tidak ditemukan, Detect memakai Python carver. Jika fls atau icat tidak tersedia, Detect menggunakan pytsk3.
 3. Pilih **Image Lokal Server** untuk image besar yang sudah ada di `test_data/`. Path manual juga dibatasi ke folder tersebut. **Upload Disk Image** mengirim satu file ke server. Format utama adalah `.img`, `.dd`, dan `.raw`. Dukungan `.E01` bergantung pada engine yang terpasang.
 4. Buka **Opsi lanjutan** untuk mengisi Case ID unik, hash pembanding MD5, SHA-1 atau SHA-256, dan satu sumber NSRL. Pilih file atau path di `test_data/` berformat TXT, CSV, DB, atau SQLite. ID kosong dibuat otomatis. ID lama ditolak dengan HTTP 409, termasuk ID pekerjaan gagal.
@@ -51,7 +51,22 @@ Gunakan **Sebelumnya** dan **Lanjut** atau tombol panah kiri dan kanan. Pintasan
 
 ### Siapkan contoh sebelum presentasi
 
-Jalankan `dftt_7_undel_ntfs.dd` dengan MD5 `e7dbb96759d9cd62b729463ebfe61dab` untuk memperlihatkan timeline. Siapkan juga `nist_L0_Graphic.dd` untuk menunjukkan file hasil carving. Bila kasus NTFS tidak memulihkan file, buka kasus gambar dari **Riwayat Kasus** lalu pilih pintasan **C**. Periksa alat di **Pengaturan → Engine Server** karena hasil pemulihan bergantung pada alat yang tersedia.
+Gunakan tiga kasus berbeda agar peserta dapat melihat perbedaan antara file terhapus, metadata yang rusak dan kerusakan isi. Kedua image baru berukuran 40 MiB per file. Ekstensi `.img` maupun `.dd` di sini sama-sama berisi sektor raw.
+
+Jika paket belum ada, jalankan `python scripts/generate_recovery_demo.py` dari root proyek dengan Python 3.11 atau lebih baru. Perintah ini membuat dua image baru beserta kunci terpisah, tanpa menimpa paket lama. `demo_rusak_3.img` adalah contoh lokal terpisah. Verifikasi kedua image baru sebelum demo.
+
+```bash
+(cd test_data && sha256sum -c demo_checksums.sha256)
+python scripts/benchmark_detect.py --suite demo
+```
+
+1. **File terhapus**. Pilih `demo_recovery_fat32.img`. Di **Opsi lanjutan**, isi **Expected hash** dengan SHA-256 image dari `demo_checksums.sha256` dan **Atau path NSRL di server** dengan `test_data/demo_nsrl.csv`. Setelah triage, tunjukkan 10 hasil, 6 SHA-256 unik dan 1 known-good. Beberapa file ditemukan melalui metadata sekaligus carving. Filter **Klasifikasi NSRL → Known-good** menampilkan `known_good_helper.txt`. CSV latihan hanya dipakai untuk membandingkan hash. Di timeline tunjukkan kunjungan browser pukul 03.00 UTC dan akses dokumen pukul 03.05 UTC.
+2. **Metadata rusak**. Pilih `demo_carving_damaged.dd` dengan ID kasus baru. Tunjukkan peringatan bahwa pemindaian mencakup seluruh partisi. Filter **Kepastian pemulihan → Ambigu** menampilkan empat hasil dengan hash yang sesuai kunci. JPG dan PDF yang sengaja dipotong tidak pulih persis pada pengujian ini.
+3. **Isi file rusak**. Buka `demo_rusak_3.img`, lalu **File Pulihan & Sektor → Keutuhan format → Indikasi kerusakan**. Tunjukkan alasan pada **Detail** untuk TXT, JPG dan PDF. Dari `foto_rusak.jpg` klik **Lihat di Hex Inspector**. Pada offset `65536` (`0x00010000`), byte awal `00 00 FF E0` memperlihatkan dua byte awal JPEG hilang. File disimpan sesuai yang terbaca.
+
+Cocokkan SHA-256 hasil dengan baris `deleted=1` di `demo_answer_key.csv`. Baris `deleted=0` adalah kontrol aktif. `INTEGRITY OK` merujuk pada image. **Lolos pemeriksaan** merujuk pada struktur file. **Ambigu** menjelaskan batas kepastian asal atau urutan byte. Sebuah file bisa lolos pemeriksaan dan tetap ambigu. PDF menyajikan alasan per metode. Kasus lama tanpa data kepastian tampil sebagai **Belum dinilai**. Buat kasus baru untuk menjalankan ulang Detect.
+
+Sebagai pembanding eksternal, gunakan `dftt_7_undel_ntfs.dd` dengan MD5 `e7dbb96759d9cd62b729463ebfe61dab`. Lihat [panduan Orang C](Job%20Orang%20C.md) untuk pembahasan NTFS, FAT terfragmentasi, dan batas pemeriksaan tiap format.
 
 ### Panduan Akuisisi
 
@@ -111,9 +126,9 @@ Jika responsnya 200, periksa kembali variabel token dan restart FastAPI terlebih
 cloudflared tunnel --url http://127.0.0.1:8000
 ```
 
-Di halaman Vercel, buka **Pengaturan → Koneksi Server Remote / Vercel (Opsional)**. Masukkan origin HTTPS `https://….trycloudflare.com` dari terminal, tanpa path, lalu masukkan **API Token**. Tekan **Simpan & hubungkan** dan pastikan indikator berubah menjadi **API Online**. Nilai disimpan di `sessionStorage` tab tersebut. Jika berganti server, kosongkan token lama sebelum menghubungkan origin baru. Tutup tab setelah demo.
+Frontend statis memakai `API_BASE_URL` dari `web/config.js` di luar loopback. Versi ini belum memiliki kolom token di Pengaturan. Untuk server yang mewajibkan token, gunakan perantara privat yang mengautentikasi pengguna dan menambahkan header Bearer di sisi server. Jangan menyimpan token di frontend atau menonaktifkan autentikasi pada tunnel publik. Tanpa perantara tersebut, gunakan demo lokal di bagian 2.
 
-[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) ditujukan untuk pengujian, menghasilkan hostname sementara dan tidak mendukung SSE. Frontend memakai polling status dengan jeda sekitar 500 ms saat memakai Quick Tunnel atau token. Mode lokal tanpa token memakai SSE dan beralih ke polling jika koneksi gagal atau tidak menerima event selama 2,5 detik. Perubahan hostname cukup ditangani dari Pengaturan tanpa deployment ulang.
+[Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) memakai hostname sementara. Untuk alamat `.trycloudflare.com` frontend memeriksa status tiap sekitar 500 ms. Mode lokal memakai SSE dan beralih ke polling jika koneksi gagal. Periksa konfigurasi deployment setiap kali alamat berubah.
 
 Setelah demo, hentikan tunnel terlebih dahulu dengan Ctrl+C, tunggu pekerjaan selesai, lalu hentikan FastAPI dan jalankan `unset DISKTRIAGE_API_TOKEN DISKTRIAGE_CORS_ORIGINS DISKTRIAGE_MAX_UPLOAD_MB` di terminal pertama. Gunakan token baru untuk sesi berikutnya.
 
@@ -121,7 +136,7 @@ Setelah demo, hentikan tunnel terlebih dahulu dengan Ctrl+C, tunggu pekerjaan se
 
 | Gejala | Tindakan |
 |---|---|
-| API Offline atau 401 | Periksa proses WSL, URL terbaru, dan token pada tab aktif. |
+| API Offline atau 401 | Periksa proses WSL, URL API, dan autentikasi pada perantara privat bila memakai tunnel. |
 | CORS atau 403 | Samakan origin yang dibuka dengan daftar origin di terminal pertama, lalu restart FastAPI. |
 | 413 | Pakai image yang lebih kecil atau salin image latihan ke `test_data/` di PC lab. |
 | Hash tidak cocok | Periksa nilai pembanding dan sumber image. Gunakan ID baru setelah penyebabnya jelas. Pertahankan bukti dan log kasus pertama. |

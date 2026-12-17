@@ -193,6 +193,17 @@ def test_triage_end_to_end(tmp_path, fat32_deleted_image, upload, monkeypatch):
         timeline = client.get(url + "/result?deleted_only=true&search=ECRET&limit=1").json()["timeline"]
         assert len(timeline) == 1 and timeline[0]["deleted"].lower() == "true"
         items = result["detect_summary"]["recovered_files"]
+        scans = result["detect_summary"]["carving_scans"]
+        assert scans[0]["carving_scope"] == "unallocated"
+        assert scans[0]["allocation_method"] == "fat"
+        assert result["detect_summary"]["counts"]["ambiguous"] == sum(
+            f["recovery_confidence"] == "ambiguous" for f in items
+        )
+        for item in items:
+            assert item["recovery_reason"] and isinstance(item["health"]["checks"], list)
+            assert item["allocation_verified"]
+            if item["source_method"] in ("photorec", "python_carver"):
+                assert item["carving_scope"] == "unallocated"
         for name, mime in (
             ("secret.txt", "text/plain"),
             ("photo.jpg", "image/jpeg"),

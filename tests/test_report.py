@@ -97,6 +97,31 @@ def test_missing_optional_inputs_do_not_crash(tmp_path: Path) -> None:
     assert res["counts"]["total_recovered"] == 0
 
 
+def test_recovery_pdf_distinguishes_uncertain_origin_from_format(tmp_path):
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("pdftotext"):
+        pytest.skip("pdftotext unavailable")
+    paths = _make_case(tmp_path)
+    summary = {
+        "counts": {"ambiguous": 1},
+        "carving_scans": [{"partition": "p0", "carving_scope": "whole_partition_fallback",
+                           "reason": "Filesystem tidak dikenali"}],
+        "recovered_files": [{
+            "path": "sample.pdf", "partition": "p0", "sha256": "0"*64, "source_method": "photorec",
+            "recovery_confidence": "ambiguous", "recovery_reason": "Alokasi tidak diketahui.",
+            "health": {"status": "intact", "detail": "Lolos pemeriksaan.", "checks": ["XRef"]},
+        }],
+    }
+    (paths["out_dir"] / "detect_summary.json").write_text(json.dumps(summary))
+    pdf = _run(paths)["report_pdf"]
+    text = " ".join(subprocess.check_output(["pdftotext", pdf, "-"], text=True).split())
+    assert "seluruh partisi" in text and "Alokasi tidak diketahui" in text
+    assert "Lolos pemeriksaan" in text and "XRef" in text
+
+
 def test_classify_dedups_by_sha256_and_ignores_non_recovery_rows() -> None:
     """File sama dari icat + photorec digabung; baris intake tidak ikut dihitung."""
     sha = "a" * 64

@@ -212,7 +212,8 @@ $('#motion').onclick=()=>{
 motionQuery.addEventListener('change',setMotion);
 setMotion();
 
-const base=(window.DISKTRIAGE_CONFIG?.API_BASE_URL||'').replace(/\/$/,'');
+const localServer=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+const base=localServer?'':(window.DISKTRIAGE_CONFIG?.API_BASE_URL||'').replace(/\/$/,'');
 let health, result, files=[], current='', busy=false, online=false;
 let chosen=null, connectionId=0;
 const sizes=n=>n>=1048576?(n/1048576).toLocaleString('id-ID',{maximumFractionDigits:2})+' MB':n.toLocaleString('id-ID')+' B';
@@ -409,7 +410,7 @@ function resetCase() {
   hexRequest++;
   $('#hexForm').reset();
   show('#hexForm');
-  $('#artifact').selectedIndex=$('#classify').selectedIndex=0;
+  for(const id of ['#artifact','#classify','#confidence','#fileHealth'])$(id).selectedIndex=0;
   selectTab($('.tabs button'));
   setText('#stageText','Menunggu disk image');
   setText('#empty','Pilih disk image atau buka kasus dari riwayat untuk melihat hasil.');
@@ -709,7 +710,11 @@ function table(host,headers,rows,values,empty='Tidak ada data yang cocok. Ubah f
     const end=Math.min(index+100,rows.length);
     while(index<end) {
       const row=rows[index++],tr=body.insertRow();
-      for(const value of values(row))tr.insertCell().append(value??'-');
+      for(const [column,value] of values(row).entries()){
+        const cell=tr.insertCell();
+        if(host.id==='recovered')cell.dataset.label=headers[column];
+        cell.append(value??'-');
+      }
     }
     next.hidden=index===rows.length;
   }
@@ -880,13 +885,23 @@ function integrityProof(m,integrity) {
 function matches(row,value) {
   return Object.values(row).some(x=>String(x??'').toLowerCase().includes(value.toLowerCase()));
 }
+const confidenceName={supported:'Didukung metadata',candidate:'Kandidat carving',ambiguous:'Ambigu'};
+const healthName={intact:'Lolos pemeriksaan',damaged:'Indikasi kerusakan',unknown:'Belum terverifikasi'};
+function healthGroup(f){
+  const status=f.health?.status;
+  if(status==='intact')return 'intact';
+  return /truncated|corrupted|empty/.test(status)?'damaged':'unknown';
+}
 function recovered(){
   if(!result)return;
-  const filter=$('#classify').value;
+  const filter=$('#classify').value, confidence=$('#confidence').value, condition=$('#fileHealth').value;
   const offsetHex=f=>f.sector_info?.byte_offset==null?'':hexLabel(f.sector_info.byte_offset);
   const list=files.filter(f=>(filter==='all'||f.classification===filter)&&
+    (confidence==='all'||(f.recovery_confidence||'unknown')===confidence)&&
+    (condition==='all'||healthGroup(f)===condition)&&
     matches({...f,sector:sector(f),offset:offsetHex(f)},$('#fileSearch').value));
-  table($('#recovered'),['Nama file','Aksi','Sektor / Offset Hex','Klasifikasi','Metode','Inode','Ukuran','Keutuhan'],list,f=>{
+  setText('#fileMatches',list.length+' dari '+files.length+' hasil pemulihan');
+  table($('#recovered'),['Nama file','Aksi','Sektor / Offset Hex','Keutuhan','Kepastian','Klasifikasi','Metode','Inode','Ukuran'],list,f=>{
     const btn=node('button',f.name);
     linkFile(btn,f);
     const links=node('div',null,'fileActions'), position=node('div',sector(f));
@@ -895,7 +910,9 @@ function recovered(){
       links.append(hexAction('Hex',f.sector_info.byte_offset));
       position.append(node('code',offsetHex(f)));
     }
-    return [btn,links,position,kind(f),f.source_method,f.source_inode,sizes(f.size),f.health?.status];
+    const state=healthGroup(f);
+    return [btn,links,position,node('span',healthName[state],state==='damaged'?'bad':''),
+      confidenceName[f.recovery_confidence]||'Belum dinilai',kind(f),f.source_method,f.source_inode,sizes(f.size)];
   });
 }
 let range=null;
@@ -988,7 +1005,7 @@ function activities(){
   table($('#activities'),headers[key],list,row=>Object.values(row));
 }
 for(const id of ['#search','#deleted','#artifact'])$(id).oninput=activities;
-for(const id of ['#classify','#fileSearch'])$(id).oninput=recovered;
+for(const id of ['#classify','#fileSearch','#confidence','#fileHealth'])$(id).oninput=recovered;
 
 function custodyLog(total) {
   const list=node('div',null,'records');
@@ -1055,11 +1072,19 @@ function renderResults(){
   show('#work');
   evidenceTree(m);
   integrityProof(m,integrity);
+  const scans=ds.carving_scans||[];
+  const warnings=scans.filter(s=>s.carving_scope==='whole_partition_fallback')
+    .map(s=>s.partition+' · '+s.reason+'. Pemindaian seluruh partisi dapat mencakup file aktif.');
+  setText('#scanNote',warnings.join(' '));
+  show('#scanNote',warnings.length>0);
   $('#recoverySummary').replaceChildren(node('h3','Pemulihan dan klasifikasi NSRL'),meta([
     ['Recovery metadata',ds.metadata_engine],['Carving',ds.carving_engine],
-    ['File pulihan',nsrl.total_recovered],['SHA-256 unik',nsrl.unique_sha256],
+    ['Hasil sebelum deduplikasi',nsrl.total_recovered],['SHA-256 unik',nsrl.unique_sha256],
+    ['Hasil ambigu sebelum deduplikasi',ds.counts?.ambiguous??'Belum dinilai'],
+    ['Cakupan carving',scans.map(s=>s.partition+' · '+(s.carving_scope==='unallocated'?
+      'Ruang bebas ('+sizes(s.scanned_bytes)+')':'Seluruh partisi')).join(', ')||'Tidak tercatat'],
     ['Barang bukti unik',nsrl.evidence.length],['Known-good unik',nsrl.nsrl_loaded?nsrl.known_good.length:'NSRL tidak dimuat']
-  ]));
+  ]),...warnings.map(w=>node('p',w,'scanWarning')));
   const actions=node('div');
   table(actions,['Tindakan','Jumlah'],Object.entries(custody.actions),x=>x);
   const reports=node('section');
@@ -1212,14 +1237,21 @@ async function media(path,name,save=false) {
 function openFile(f) {
   setText('#sheetType','Detail File / '+current);
   setText('#sheetTitle',f.name);
-  const status=f.health?.status||'unknown';
-  const intact=status==='intact', broken=/truncated|corrupted/.test(status);
-  const stamp=node('span',intact?'INTACT':broken?'TRUNCATED / CORRUPTED':'BELUM TERVERIFIKASI',
-    'stamp '+(intact?'ok':broken?'bad':''));
+  const state=healthGroup(f);
+  const stamp=node('span',healthName[state],'stamp '+(state==='intact'?'ok':state==='damaged'?'bad':''));
+  const scope=f.carving_scope==='unallocated'?'Ruang bebas':
+    f.carving_scope==='whole_partition_fallback'?'Seluruh partisi, alokasi tidak diketahui':'Tidak tercatat';
   $('#metadata').replaceChildren(stamp,meta([
+    ['Kepastian pemulihan',confidenceName[f.recovery_confidence]||'Belum dinilai'],
+    ['Blok data di ruang bebas',f.allocation_verified?'Terverifikasi':'Belum dikonfirmasi'],
+    ['Dasar penilaian',f.recovery_reason||'Tidak tercatat',true],
+    ['Format yang diperiksa',f.health?.detected_type?.toUpperCase()||'Tidak tercatat'],
+    ['Pemeriksaan format',f.health?.detail,true],
+    ['Pemeriksaan yang lolos',f.health?.checks?.join(', ')||'Tidak tercatat',true],
+    ...(f.carving_scope?[['Cakupan carving',scope,true]]:[]),
     ['Path asal',f.source_path,true],['Klasifikasi',kind(f)],['Metode',f.source_method],
     ['Inode',f.source_inode],['Ukuran',f.size+' byte'],['Sektor',sector(f)],['Offset byte',f.sector_info?.byte_offset],
-    ['Sumber koordinat',f.sector_info?.source],['Pemeriksaan',f.health?.detail],['SHA-256',f.sha256,true]
+    ['Sumber koordinat',f.sector_info?.source],['Status format',f.health?.status],['SHA-256',f.sha256,true]
   ]),hexAction('Lihat di Hex Inspector',f.sector_info?.byte_offset));
   if(isE01() || f.sector_info?.byte_offset==null){
     $('#metadata').append(node('small',isE01()?rawOnly:'Offset file ini tidak tersedia.'));
@@ -1254,7 +1286,7 @@ const steps=[
   {target:'#proses .stage, #folder', title:'Periksa sektor file pulihan',
     text:'Pilih penanda sektor pada disk atau nama file dalam folder. Detect menyalin byte ke out/recovered/ tanpa menulis kembali ke image bukti.'},
   {tab:'files', target:'#recovered', title:'Periksa file dan offset',
-    text:'fls -d dan icat atau pytsk3 membaca metadata. PhotoRec atau pemindai signature mencari file di ruang tak teralokasi. Periksa keutuhan di Detail File dan cocokkan byte di Hex Inspector jika offset tersedia.'},
+    text:'Periksa kepastian pemulihan dan keutuhan format secara terpisah. Jika peta alokasi tidak terbaca, carving mencakup seluruh partisi. Buka Detail dan cocokkan byte di Hex Inspector.'},
   {tab:'audit', target:'#reports', title:'Tinjau NSRL dan laporan',
     text:'Jika dimuat, NSRL memisahkan file known-good berdasarkan hash. Tunjukkan temuan di report.pdf dan bukti integritas di verify_report.txt.'},
   {tab:'audit', target:'#cliLog', title:'Reproduksi lewat terminal',
