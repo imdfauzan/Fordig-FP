@@ -85,7 +85,7 @@ nav a:hover { color:var(--text-primary) }
 #connection { border:none; font-size:.875rem; padding:8px }
 #connection::before,#stageText::before { content:''; width:7px; height:7px; background:currentColor; border-radius:50%; flex:none }
 #connection.online::before,.ok { color:var(--status-ok-dark) }
-#connection.offline::before,.bad,#configError { color:var(--status-err-dark) }
+#connection.offline::before,.bad { color:var(--status-err-dark) }
 .tools::after { content:''; height:22px; width:1px; background:var(--border-hairline) }
 #settings { order:1 }
 .hero { display:grid; grid-template-columns:minmax(0, .84fr) minmax(0,1.28fr); gap:clamp(40px,6vw,96px); padding:clamp(40px,4vw,64px) 0 40px; align-items:center }
@@ -259,8 +259,6 @@ dialog p { color:var(--text-secondary); margin:16px 0 }
 .intakeTop { gap:4px }
 #openGuide { padding:8px 0; border:0; gap:6px; color:var(--text-secondary); font-size:.85rem }
 #openGuide:hover { color:var(--accent); background:transparent }
-#remoteSettings { margin-top:8px; padding:0 }
-#remoteSettings summary { font-size:.9375rem; color:var(--text-primary) }
 #collectGuide { width:min(680px,100% - 24px) }
 .guideTabs { display:flex; border-bottom:var(--line) }
 .guideTabs button { flex:auto }

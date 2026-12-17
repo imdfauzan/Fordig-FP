@@ -212,16 +212,14 @@ $('#motion').onclick=()=>{
 motionQuery.addEventListener('change',setMotion);
 setMotion();
 
-const configuredBase=window.DISKTRIAGE_CONFIG.API_BASE_URL.replace(/\/$/,'');
-let base=sessionStorage.apiBase ?? configuredBase;
-let token=sessionStorage.apiToken || '';
+const base=(window.DISKTRIAGE_CONFIG?.API_BASE_URL||'').replace(/\/$/,'');
 let health, result, files=[], current='', busy=false, online=false;
 let chosen=null, connectionId=0;
 const sizes=n=>n>=1048576?(n/1048576).toLocaleString('id-ID',{maximumFractionDigits:2})+' MB':n.toLocaleString('id-ID')+' B';
 const urlCase=id=>'/api/cases/'+encodeURIComponent(id);
 const rawOnly='Hex Inspector hanya tersedia untuk raw image (.dd, .img, .raw). Offset kontainer E01 berbeda dari offset sektor pada disk.';
 const failureMessages={
-  401:'API memerlukan token yang valid. Periksa Pengaturan.',
+  401:'Server API memerlukan autentikasi yang valid.',
   403:'Origin halaman ini belum diizinkan oleh server.',
   404:'Data tidak ditemukan di server.',
   413:'Ukuran unggahan melebihi batas API.',
@@ -233,7 +231,6 @@ async function request(path,options={},binary=false) {
   let response;
   try {
     response=await fetch(base+path,{redirect:'error',cache:'no-store',
-      headers:token?{Authorization:'Bearer '+token}:{},
       signal:AbortSignal.timeout(options.method==='POST'||binary?180000:30000),...options});
   } catch {
     apiState(false);
@@ -248,7 +245,7 @@ async function request(path,options={},binary=false) {
     throw error;
   }
   if(binary)return response;
-  if(!response.headers.get('Content-Type')?.includes('application/json'))throw new Error('Periksa API Base URL di Pengaturan.');
+  if(!response.headers.get('Content-Type')?.includes('application/json'))throw new Error('Respons server bukan JSON. Periksa koneksi server backend.');
   return response.json();
 }
 function notice(error,retry) {
@@ -292,10 +289,9 @@ async function connect() {
   $('#images').length=1;
   if(!base && location.hostname.endsWith('.vercel.app')){
     apiState(false);
-    setText('#history','Hubungkan API untuk memuat kasus.');
-    setText('#engines','Masukkan URL server WSL terlebih dahulu.');
-    notice(new Error('Buka Pengaturan untuk menghubungkan server WSL.'),()=>$('#settings').click());
-    setText('#retry','Pengaturan');
+    setText('#history','Server backend belum terhubung.');
+    setText('#engines','Alamat server backend belum diatur di web/config.js.');
+    notice(new Error('Alamat server backend belum diatur di web/config.js.'),connect);
     return;
   }
   setText('#retry','Coba lagi');
@@ -330,42 +326,12 @@ async function connect() {
 }
 $('#connection').onclick=connect;
 $('#refresh').onclick=historyList;
-$('#settings').onclick=()=>{
-  $('#remoteSettings').open=location.hostname.endsWith('.vercel.app') && !configuredBase;
-  $('#api').value=base;
-  $('#token').value=token;
-  setText('#configError','');
-  $('#prefs').showModal();
-};
+$('#settings').onclick=()=>{ $('#prefs').showModal(); };
 for(const b of $$('.close'))b.onclick=()=>b.closest('dialog').close();
 $('#openGuide').onclick=()=>$('#collectGuide').showModal();
 for(const code of $$('#collectGuide [role=tabpanel] > code')){
   code.replaceWith(commandBlock(code.textContent));
 }
-$('#configure').onsubmit=e=>{
-  e.preventDefault();
-  let next=$('#api').value.trim();
-  if(next) {
-    try {
-      const url=new URL(next);
-      const loopback=['localhost','127.0.0.1','[::1]'].includes(url.hostname);
-      if((url.protocol!=='https:' && !(loopback && url.protocol==='http:'))||url.username||url.password||url.pathname!=='/'||url.search||url.hash)throw new Error();
-      next=url.origin;
-    }catch {
-      setText('#configError','Gunakan URL HTTPS tanpa path, atau HTTP localhost.');
-      return;
-    }
-  }
-  if(next!==base && token && $('#token').value===token){
-    setText('#configError','Hapus token lama sebelum berpindah server, lalu masukkan token untuk server baru.');
-    return;
-  }
-  $('#prefs').close();
-  if(next!==base)resetCase();
-  sessionStorage.apiBase=base=next;
-  sessionStorage.apiToken=token=$('#token').value.trim();
-  connect();
-};
 $('#images').onchange=()=>$('#localPath').value=$('#images').value;
 $('#localPath').oninput=()=>$('#images').value=$('#localPath').value;
 $('#image').onchange=e=>{ chosen=e.target.files[0]; fileLabel(); };
@@ -547,7 +513,7 @@ async function poll(job) {
   }
 }
 function monitor(job) {
-  if(token||base.endsWith('.trycloudflare.com')||!window.EventSource)return poll(job);
+  if(base.endsWith('.trycloudflare.com')||!window.EventSource)return poll(job);
   setText('#caseMode','Kasus aktif / SSE');
   return new Promise((resolve,reject)=>{
     const source=new EventSource(base+'/api/jobs/'+encodeURIComponent(job.job_id)+'/events');

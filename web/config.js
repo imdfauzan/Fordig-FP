@@ -1,1 +1,1 @@
-window.DISKTRIAGE_CONFIG = { API_BASE_URL: "" };
+window.DISKTRIAGE_CONFIG = { API_BASE_URL: "https://fluid-minute-garcia-framing.trycloudflare.com" };
