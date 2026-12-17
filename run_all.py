@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from disktriage.collect import (
     EvidenceContext,
@@ -33,8 +34,15 @@ def run_pipeline(
     skip_extract: bool = False,
     skip_detect: bool = False,
     skip_report: bool = False,
+    progress_callback: Callable[[dict[str, Any]], None] | None = None,
+    nsrl_path: Path | None = None,
 ) -> dict:
     """Execute the 6-stage forensic triage pipeline for a case."""
+    def progress(stage: str, step: int, **details: Any) -> None:
+        if progress_callback is not None:
+            progress_callback({"stage": stage, "step": step, **details})
+
+    progress("collect", 1)
     case_dir = Path(cases_root) / case_id
     dirs = setup_case_dirs(case_dir)
     custody_path = dirs["custody"] / "custody.jsonl"
@@ -64,6 +72,7 @@ def run_pipeline(
     print(f"      Partitions found: {len(ctx.partitions)}")
 
     # 2. Extract (Person B)
+    progress("extract", 2, skipped=skip_extract)
     timeline_csv_path: Path | None = None
     if not skip_extract:
         print("[2/6] Extract: running timeline & artifact extraction...")
@@ -80,6 +89,7 @@ def run_pipeline(
         print("[2/6] Extract: skipped (--skip-extract)")
 
     # 3. Detect (Person C)
+    progress("detect", 3, skipped=skip_detect)
     if not skip_detect:
         print("[3/6] Detect: running deleted recovery & carving...")
         detect_res = run_detect(
@@ -94,6 +104,7 @@ def run_pipeline(
         print("[3/6] Detect: skipped (--skip-detect)")
 
     # 4. Protect: ensure all recovered files are hashed + export hashes.csv
+    progress("protect", 4)
     print("[4/6] Protect: hashing recovered files & exporting hashes.csv...")
     extra_hashed = hash_directory(
         custody=custody,
@@ -105,6 +116,7 @@ def run_pipeline(
     print(f"      Newly hashed recovered files: {extra_hashed}; total CSV rows: {exported_rows}")
 
     # 5. Protect: final hash & integrity check + custody chain verification
+    progress("verify", 5)
     print("[5/6] Protect: verifying final evidence integrity & custody chain...")
     integrity = finalize_integrity(evidence_path, initial_hashes, custody)
     chain = verify_chain(custody_path)
@@ -112,6 +124,7 @@ def run_pipeline(
     print(f"      Custody chain  : {chain.message}")
 
     # 6. Report (Person D)
+    progress("report", 6, skipped=skip_report)
     if not skip_report:
         print("[6/6] Report: generating report...")
         report_res = run_report(
@@ -122,11 +135,14 @@ def run_pipeline(
             out_dir=dirs["out"],
             integrity_ok=integrity["ok"],
             chain_ok=chain.valid,
+            nsrl_path=nsrl_path,
         )
+        chain = verify_chain(custody_path)
         print(f"      Report status: {report_res.get('status')}")
     else:
         print("[6/6] Report: skipped (--skip-report)")
 
+    progress("done", 6, integrity_ok=integrity["ok"], chain_ok=chain.valid)
     return {
         "case_id": case_id,
         "evidence_path": str(evidence_path),

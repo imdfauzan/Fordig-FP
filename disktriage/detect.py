@@ -30,6 +30,7 @@ import re
 import shutil
 import struct
 import subprocess
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -400,6 +401,91 @@ def _collect_active_hashes(ctx: EvidenceContext, partitions: list[dict[str, Any]
 # --------------------------------------------------------------------------- #
 # Layer 1: Metadata Deleted File Recovery (fls -d + icat, fallback pytsk3)
 # --------------------------------------------------------------------------- #
+def _unknown_sector(display: str, sector_size: int = 512, source: str = "unavailable") -> dict:
+    return {
+        "byte_offset": None, "start_sector": None, "end_sector": None,
+        "sector_count": None, "sector_size": sector_size, "source": source, "display": display,
+    }
+
+
+def _sector_info(runs: list[tuple[int, int]], source: str, sector_size: int = 512) -> dict:
+    """Convert absolute (byte offset, length) pairs in file order to inclusive sectors."""
+    ranges = [(offset // sector_size, (offset + length - 1) // sector_size)
+              for offset, length in runs]
+    offset = runs[0][0]
+    start, end = ranges[0]
+    display = f"Sector {start}-{end} (offset {offset:,})"
+    if len(ranges) > 1:
+        # A single interval would also highlight unrelated sectors between extents.
+        start = end = None
+        display = f"{len(ranges)} extents: " + ", ".join(f"{a}-{b}" for a, b in ranges)
+    return {
+        "byte_offset": offset, "start_sector": start, "end_sector": end,
+        "sector_count": sum(b - a + 1 for a, b in ranges),
+        "sector_size": sector_size, "source": source, "display": display,
+    }
+
+
+def _metadata_sector_info(fs, part: dict, inode: str, size: int) -> dict:
+    sector_size = part.get("sector_size") or 512
+    block_size = part.get("block_size") or sector_size
+    unknown = _unknown_sector(f"Metadata inode {inode} (sector unavailable)", sector_size)
+    if fs is None or pytsk3 is None:
+        return unknown
+    try:
+        addr, *stream = map(int, inode.split("-"))
+        for attr in fs.open_meta(inode=addr):
+            info = attr.info
+            if info.type not in (pytsk3.TSK_FS_ATTR_TYPE_DEFAULT, pytsk3.TSK_FS_ATTR_TYPE_NTFS_DATA):
+                continue
+            if stream and stream != [info.type, info.id]:
+                continue
+            if not stream and info.name:
+                continue
+            if info.flags & pytsk3.TSK_FS_ATTR_RES:
+                if info.type == pytsk3.TSK_FS_ATTR_TYPE_NTFS_DATA:
+                    return _unknown_sector(f"NTFS $MFT Resident (inode {inode})", sector_size,
+                                           "ntfs_mft_resident")
+                return unknown
+            base = part["start_sector"] * sector_size
+            remaining = size
+            runs = []
+            for run in attr:
+                if run.addr <= 0 or run.len <= 0 or run.flags & (
+                    pytsk3.TSK_FS_ATTR_RUN_FLAG_SPARSE | pytsk3.TSK_FS_ATTR_RUN_FLAG_FILLER
+                ):
+                    return unknown
+                length = min(remaining, run.len * block_size)
+                runs.append((base + run.addr * block_size, length))
+                remaining -= length
+                if remaining == 0:
+                    return _sector_info(runs, "pytsk3_data_run", sector_size)
+    except (OSError, RuntimeError, ValueError, OverflowError):
+        return unknown
+    return unknown
+
+
+def _photorec_sectors(carve_work: Path) -> dict[Path, dict]:
+    sectors = {}
+    for report in carve_work.glob("recup.*/report.xml"):
+        try:
+            tree = ET.parse(report)
+        except (ET.ParseError, OSError):
+            continue
+        for obj in tree.iterfind(".//{*}fileobject"):
+            name = obj.findtext("{*}filename")
+            if not name:
+                continue
+            try:
+                runs = [(int(run.attrib["img_offset"]), int(run.attrib["len"]))
+                        for run in obj.iterfind(".//{*}byte_run")]
+            except (KeyError, ValueError):
+                continue
+            if runs and all(offset >= 0 and length > 0 for offset, length in runs):
+                sectors[report.parent / Path(name).name] = _sector_info(runs, "photorec_report_xml")
+    return sectors
+
+
 def _recover_deleted_metadata(
     ctx: EvidenceContext,
     custody: CustodyLog,
@@ -444,6 +530,10 @@ def _recover_deleted_metadata(
             if not ok:
                 continue
             parsed = parse_fls_deleted(stdout_text)
+            try:
+                fs = ctx.open_fs(part)
+            except OSError:
+                fs = None
             skipped_reallocated += parsed["skipped_reallocated"]
             skipped_virtual += parsed["skipped_virtual"]
 
@@ -494,6 +584,7 @@ def _recover_deleted_metadata(
                         "source_path": rel_path,
                         "partition": part_label,
                         "source_method": "icat",
+                        "sector_info": _metadata_sector_info(fs, part, inode, hashes["size"]),
                         "source_inode": inode,
                         "size": hashes["size"],
                         "md5": hashes["md5"],
@@ -565,6 +656,7 @@ def _recover_deleted_metadata(
                             "source_path": full,
                             "partition": part_label,
                             "source_method": "pytsk3_deleted",
+                            "sector_info": _metadata_sector_info(fs, part, inode, hashes["size"]),
                             "source_inode": inode,
                             "size": hashes["size"],
                             "md5": hashes["md5"],
@@ -616,7 +708,9 @@ def _find_jpeg_end(buf: mmap.mmap | bytes, start: int, max_end: int) -> int | No
     return None
 
 
-def _python_signature_carve(image_path: str, carve_dir: Path) -> list[Path]:
+def _python_signature_carve(
+    image_path: str, carve_dir: Path, sectors: dict[Path, dict] | None = None,
+) -> list[Path]:
     """Fallback read-only signature carver (JPEG, PNG, PDF, GIF, ZIP) jika PhotoRec belum terpasang."""
     carve_dir.mkdir(parents=True, exist_ok=True)
     carved: list[Path] = []
@@ -633,6 +727,8 @@ def _python_signature_carve(image_path: str, carve_dir: Path) -> list[Path]:
                 out = carve_dir / f"carved_{offset:010d}.{ext}"
                 out.write_bytes(mm[offset:end])
                 carved.append(out)
+                if sectors is not None:
+                    sectors[out] = _sector_info([(offset, length)], "python_carver_offset")
 
             # 1) JPEG
             pos = 0
@@ -750,6 +846,7 @@ def _carve_unallocated(
             ctx.image_path,
             cwd=carve_work,
         )
+        sectors = _photorec_sectors(carve_work)
         for p in sorted(carve_work.rglob("*")):
             if not p.is_file():
                 continue
@@ -765,7 +862,8 @@ def _carve_unallocated(
             stage="carving",
             reason="photorec not found in PATH; using read-only Python signature carver",
         )
-        raw_candidates = _python_signature_carve(ctx.image_path, carve_work)
+        sectors = {}
+        raw_candidates = _python_signature_carve(ctx.image_path, carve_work, sectors)
 
     out_carve_dir = recovered_dir / "photorec"
     items: list[dict[str, Any]] = []
@@ -804,6 +902,7 @@ def _carve_unallocated(
                 "source_path": cand.name,
                 "partition": "unallocated",
                 "source_method": source_method,
+                "sector_info": sectors.get(cand) or _unknown_sector("Unallocated space (sector unavailable)"),
                 "source_inode": "unallocated",
                 "size": hashes["size"],
                 "md5": hashes["md5"],

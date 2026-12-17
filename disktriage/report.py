@@ -148,8 +148,13 @@ def classify_recovered(
 ) -> dict[str, Any]:
     """Kelompokkan file pulihan per SHA-256 lalu pisahkan evidence vs known-good."""
     health_by_sha: dict[str, str] = {}
+    sectors_by_sha: dict[str, list[str]] = {}
     for item in detect_summary.get("recovered_files", []):
-        health_by_sha.setdefault(item["sha256"].lower(), item.get("health", {}).get("status", "unknown"))
+        sha = item["sha256"].lower()
+        health_by_sha.setdefault(sha, item.get("health", {}).get("status", "unknown"))
+        display = (item.get("sector_info") or {}).get("display")
+        if display and display not in sectors_by_sha.setdefault(sha, []):
+            sectors_by_sha[sha].append(display)
 
     groups: dict[str, dict[str, Any]] = {}
     total_rows = 0
@@ -171,6 +176,7 @@ def classify_recovered(
                 "paths": [],
                 "methods": [],
                 "inodes": [],
+                "sector_display": " / ".join(sectors_by_sha.get(sha256, [])) or "-",
                 "health": health_by_sha.get(sha256, "unknown"),
             }
             groups[sha256] = group
@@ -289,15 +295,16 @@ def _section_recovery(data: dict[str, Any], findings: dict[str, Any]) -> list:
     story: list = [Paragraph("2. Hasil Pemulihan File &amp; Filter NSRL", H2), Paragraph(escape(summary), BODY)]
     story.append(Spacer(1, 2 * mm))
 
-    rows: list = [["#", "Nama file", "Metode", "Inode", "Ukuran", "SHA-256", "Keutuhan"]]
+    rows: list = [["#", "Nama file", "Metode", "Inode / Sektor", "Ukuran", "SHA-256", "Keutuhan"]]
     for i, g in enumerate(findings["evidence"], 1):
         rows.append([
-            _p(i), _p(g["name"]), _p(", ".join(g["methods"])), _p(", ".join(g["inodes"])),
+            _p(i), _p(g["name"]), _p(", ".join(g["methods"])),
+            _p(", ".join(g["inodes"]) + " / " + g["sector_display"]),
             _p(f'{g["size"]:,}'), _p(g["sha256"], MONO), _p(g["health"]),
         ])
     if len(rows) == 1:
         rows.append([_p("-"), _p("Tidak ada barang bukti tersisa"), "", "", "", "", ""])
-    story.append(_table(rows, [8 * mm, 35 * mm, 25 * mm, 18 * mm, 16 * mm, 52 * mm, PAGE_WIDTH - 154 * mm]))
+    story.append(_table(rows, [8 * mm, 30 * mm, 22 * mm, 32 * mm, 16 * mm, 46 * mm, PAGE_WIDTH - 154 * mm]))
 
     if findings["known_good"]:
         story.append(Paragraph("File known-good yang dibuang (cocok NSRL)", H4))
